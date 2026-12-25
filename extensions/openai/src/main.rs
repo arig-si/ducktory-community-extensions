@@ -6,8 +6,8 @@ use std::{env, sync::Arc};
 
 use anyhow::Result;
 use ducktory_extension_sdk::{
-    Connection, Extension, Failure, GeneratedImage, HttpResult, ImageRequest, Matara, Model, Reply,
-    RpcError, router,
+    Connection, Extension, Failure, GeneratedMedia, HttpResult, Matara, MediaKind, MediaModel,
+    MediaModelDetails, MediaRequest, Reply, RpcError, router,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -49,30 +49,48 @@ impl Extension for Service {
         json!({
             "hooks": [],
             "title": "OpenAI",
+            "mediaModels": true,
             "ui": {"settings": "/settings"},
         })
     }
 
-    fn models(&self) -> Vec<Model> {
-        image::models()
-    }
-
-    async fn generate_image(
+    async fn list_media_models(
         self: Arc<Self>,
         matara: Arc<Matara>,
-        request: ImageRequest,
-    ) -> Result<GeneratedImage, RpcError> {
-        let key: String = matara.stored(API_KEY).await?.ok_or_else(|| {
-            RpcError::internal(
-                "OpenAI is not connected. An Owner adds an API key on the Settings page.",
-            )
-        })?;
+        kind: Option<MediaKind>,
+    ) -> Result<Vec<MediaModel>, RpcError> {
+        stored_key(&matara).await?;
+        Ok(image::models(kind))
+    }
+
+    async fn get_media_model(
+        self: Arc<Self>,
+        _matara: Arc<Matara>,
+        name: String,
+    ) -> Result<MediaModelDetails, RpcError> {
+        image::model(&name)
+    }
+
+    async fn generate_media(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        request: MediaRequest,
+    ) -> Result<GeneratedMedia, RpcError> {
+        let key = stored_key(&matara).await?;
         image::generate(&self.openai, &key, &matara, request).await
     }
 
     async fn timer_fired(self: Arc<Self>, _matara: Arc<Matara>, _params: Value) -> Reply {
         Ok(json!({}))
     }
+}
+
+async fn stored_key(matara: &Matara) -> Result<String, RpcError> {
+    matara.stored(API_KEY).await?.ok_or_else(|| {
+        RpcError::internal(
+            "OpenAI is not connected. An Owner adds an API key on the Settings page.",
+        )
+    })
 }
 
 #[tokio::main]
