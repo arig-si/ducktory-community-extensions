@@ -12,6 +12,7 @@ An Extension is a separate program that Ducktory connects to over a WebSocket, a
 | --- | --- | --- |
 | [ChatGPT](extensions/chatgpt) | `ai.ducktory.chatgpt` | `ducktory-chatgpt` |
 | [GitHub](extensions/github) | `ai.ducktory.github` | `ducktory-github` |
+| [Grok](extensions/grok) | `ai.ducktory.grok` | `ducktory-grok` |
 | [OpenAI](extensions/openai) | `ai.ducktory.openai` | `ducktory-openai` |
 
 One image, `ghcr.io/arig-si/ducktory-community-extensions`, holds them all. Run one container per Extension, with the Extension's command. Each README says how to register and configure its Extension.
