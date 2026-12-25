@@ -31,6 +31,7 @@ const SCOPES: [&str; 5] = [
     "grok-cli:access",
     "api:access",
 ];
+const USER_AGENT: &str = concat!("ducktory-grok/", env!("CARGO_PKG_VERSION"));
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 pub(crate) const POLL_EVERY: Duration = Duration::from_secs(5);
@@ -74,12 +75,37 @@ pub(crate) struct Grok {
     issuer: IssuerUrl,
     api: String,
     poll_every: Duration,
+    /// Without a limit on the whole answer, which streams for as long as the model works.
+    streaming: reqwest::Client,
+}
+
+#[derive(Deserialize)]
+struct Catalog {
+    data: Vec<Value>,
+}
+
+/// A model that answers with text. xAI's list names media models too, which have no such prices.
+#[derive(Deserialize)]
+pub(crate) struct ChatModel {
+    pub id: String,
+    aliases: Vec<String>,
+    created: i64,
+    pub context_length: u64,
+    pub prompt_text_token_price: f64,
+    pub cached_prompt_text_token_price: f64,
+    pub completion_text_token_price: f64,
+}
+
+impl ChatModel {
+    pub fn is(&self, name: &str) -> bool {
+        self.id == name || self.aliases.iter().any(|alias| alias == name)
+    }
 }
 
 impl Grok {
     pub fn new(issuer: &str, api: &str, poll_every: Duration) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("ducktory-grok/", env!("CARGO_PKG_VERSION")))
+            .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
@@ -89,6 +115,11 @@ impl Grok {
             issuer: IssuerUrl::new(issuer.into())?,
             api: api.into(),
             poll_every,
+            streaming: reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .build()?,
         })
     }
 
@@ -183,6 +214,34 @@ impl Grok {
             .and_then(reqwest::Response::error_for_status)
             .map_err(|_| upstream())?;
         Ok(())
+    }
+
+    /// The chat models of the subscription, the newest first.
+    pub async fn chat_models(&self, session: &Session) -> Result<Vec<ChatModel>, RpcError> {
+        let request = self.http.get(format!("{}/models", self.api));
+        let catalog: Catalog = serde_json::from_value(answer(request, session).await?)
+            .map_err(|_| RpcError::internal("xAI's list of models could not be read."))?;
+        let mut models: Vec<ChatModel> = catalog
+            .data
+            .into_iter()
+            .filter_map(|model| serde_json::from_value(model).ok())
+            .collect();
+        models.sort_by_key(|model| std::cmp::Reverse(model.created));
+        Ok(models)
+    }
+
+    pub async fn respond(
+        &self,
+        session: &Session,
+        request: &Value,
+    ) -> HttpResult<reqwest::Response> {
+        self.streaming
+            .post(format!("{}/responses", self.api))
+            .bearer_auth(&session.access_token)
+            .json(request)
+            .send()
+            .await
+            .map_err(|_| upstream())
     }
 
     pub async fn images(
