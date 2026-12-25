@@ -4,6 +4,11 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ## [Unreleased]
 
+### Changed
+
+- The pages that Extensions serve themselves look like the Settings page and say Ducktory. (#4)
+- **Sign out** on the ChatGPT card signs out at once and returns to the Settings page. (#4)
+
 ### Added
 
 - The Grok Extension, `ai.ducktory.grok`: an Owner signs the installation in with their Grok subscription from the Settings page, and agents generate images with xAI's models on it. The image runs it with the command `ducktory-grok`. (#5)
