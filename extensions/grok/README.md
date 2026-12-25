@@ -1,6 +1,6 @@
 # Grok Extension
 
-The Grok Extension signs a Matara installation in with one Grok subscription and generates images for agents on it.
+The Grok Extension signs a Matara installation in with one Grok subscription and generates images and videos for agents on it.
 
 It is a Matara Extension that speaks Extension protocol version 1. It asks for no Extension Hooks. Matara stores its state.
 
@@ -12,16 +12,22 @@ Register it as the [GitHub Extension](../github/README.md#run-and-register-it) i
 
 Set `MATARA_EXTENSION_KEY` to the registration response's `data.key`.
 
-## Images
+## Images and videos
 
-It offers two of xAI's image models:
+It offers xAI's media models. An agent asks for a model's input, which is that of xAI's own API, and sends it as it is.
 
-| Model | Aspect ratios | Resolutions |
-| --- | --- | --- |
-| `grok-imagine-image` | `1:1`, `3:4`, `4:3`, `9:16`, `16:9`, `2:3`, `3:2`, `9:19.5`, `19.5:9`, `9:20`, `20:9`, `1:2`, `2:1` | `1k`, `2k` |
-| `grok-imagine-image-2.0` | the same, `21:9` and `5:2` | `1k`, `2k` |
+| Media model | What it does |
+| --- | --- |
+| `grok-imagine-image-2.0`, `grok-imagine-image` | Makes images from a prompt, or edits and combines input images |
+| `grok-imagine-video-1.5`, `grok-imagine-video-1.5-lite`, `grok-imagine-video` | Makes a video from a prompt or from images |
+| `grok-imagine-video/edits` | Changes an existing video |
+| `grok-imagine-video/extensions` | Continues an existing video |
 
-xAI puts an image at an address that works for a short time. The Workbench's provider fetches it from there into the Workbench.
+The inputs leave out `response_format`, `output` and `deferred`, which change how xAI hands over the result.
+
+An input image or video is a public address, a data URL or a file in xAI's file storage. The answer to the agent has the address of each result at xAI, so the agent can edit an image or animate it in a next step.
+
+xAI puts a result at an address that works for a short time. The Workbench's provider fetches it from there into the Workbench. The Extension waits up to 8 minutes for a video.
 
 ## Sign in and out
 
