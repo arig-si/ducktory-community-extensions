@@ -18,7 +18,7 @@ One image, `ghcr.io/arig-si/ducktory-community-extensions`, holds them all. Run 
 
 ## Working on the Extensions
 
-The repository is one Cargo workspace. Each folder in `extensions/` is an Extension, whose binary is named `ducktory-<folder>`. [`sdk/`](sdk) holds what Extensions share: the connection to Ducktory, storage, timers, the Settings card and the look of their pages.
+The repository is one Cargo workspace. Each folder in `extensions/` is an Extension, whose binary is named `ducktory-<folder>`. [`sdk/`](sdk) holds what Extensions share: the connection to Ducktory, storage, timers, generating images, the Settings card and the look of their pages.
 
 ```sh
 cargo test --workspace

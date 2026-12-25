@@ -31,11 +31,15 @@ use tokio::{
     task::JoinSet,
 };
 
+use crate::image::{GeneratedImage, ImageRequest, Model};
+
 const PROTOCOL_VERSION: i64 = 1;
 const MAX_MESSAGE_BYTES: usize = 8_000_000;
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const STORAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longer than Matara waits for the Workbench's provider.
+const FILE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -77,8 +81,12 @@ pub type Reply = Result<Value, RpcError>;
 pub trait Extension: Send + Sync + 'static {
     fn connection(&self) -> &Connection;
 
-    /// The `initialize` result without `protocolVersion`.
+    /// The `initialize` result without `protocolVersion` and `models`.
     fn initialize(&self) -> Value;
+
+    fn models(&self) -> Vec<Model> {
+        Vec::new()
+    }
 
     fn prepare(
         self: Arc<Self>,
@@ -87,6 +95,21 @@ pub trait Extension: Send + Sync + 'static {
     ) -> impl Future<Output = Reply> + Send {
         let _ = (matara, params);
         async { Ok(json!({})) }
+    }
+
+    /// Makes the image, puts it in the Workbench with [`Matara::write_file`] and answers.
+    fn generate_image(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        request: ImageRequest,
+    ) -> impl Future<Output = Result<GeneratedImage, RpcError>> + Send {
+        let _ = (matara, request);
+        async {
+            Err(RpcError {
+                code: METHOD_NOT_FOUND,
+                message: "Method not found".into(),
+            })
+        }
     }
 
     fn timer_fired(
@@ -190,6 +213,18 @@ impl Matara {
         Ok(())
     }
 
+    /// Has the Workbench's provider fetch `from`, an `https` URL, into `path`.
+    pub async fn write_file(
+        &self,
+        workbench_id: &str,
+        path: &str,
+        from: &str,
+    ) -> Result<(), RpcError> {
+        let params = json!({"workbenchId": workbench_id, "path": path, "from": from});
+        self.request("file/write", params, FILE_TIMEOUT).await?;
+        Ok(())
+    }
+
     fn send(&self, message: Value) {
         let _ = self
             .outgoing
@@ -232,14 +267,19 @@ impl Matara {
             id.is_string() || id.is_i64() || id.is_u64() || id.is_null() && error.is_some();
         let reply = match (result, error) {
             (Some(result), None) => Ok(result.clone()),
-            (None, Some(error)) => Err(RpcError {
-                code: error.get("code").and_then(Value::as_i64).ok_or(())?,
-                message: error
+            (None, Some(error)) => {
+                let message = error
                     .get("message")
                     .and_then(Value::as_str)
-                    .unwrap_or("Unknown error")
-                    .into(),
-            }),
+                    .unwrap_or("Unknown error");
+                Err(RpcError {
+                    code: error.get("code").and_then(Value::as_i64).ok_or(())?,
+                    message: match error.get("data").and_then(Value::as_str) {
+                        Some(reason) => format!("{message}: {reason}"),
+                        None => message.into(),
+                    },
+                })
+            }
             _ => return Err(()),
         };
         if !id_fits || message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
@@ -376,6 +416,10 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                             .expect("connection with Matara") = Arc::downgrade(&matara);
                         let mut answer = extension.initialize();
                         answer["protocolVersion"] = json!(PROTOCOL_VERSION);
+                        let models = extension.models();
+                        if !models.is_empty() {
+                            answer["models"] = json!(models);
+                        }
                         matara.respond(&id, Ok(answer));
                         tracing::info!("Matara connected");
                     }
@@ -392,18 +436,18 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                 }
             }
             "initialize" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
-            "workbench/prepare" | "timer/fired" if initialized => {
+            "workbench/prepare" | "timer/fired" | "image/generate" if initialized => {
                 let (extension, matara) = (extension.clone(), matara.clone());
                 handlers.spawn(async move {
-                    let reply = if method == "timer/fired" {
-                        extension.timer_fired(matara.clone(), params).await
-                    } else {
-                        extension.prepare(matara.clone(), params).await
+                    let reply = match method.as_str() {
+                        "timer/fired" => extension.timer_fired(matara.clone(), params).await,
+                        "image/generate" => image(extension, matara.clone(), params).await,
+                        _ => extension.prepare(matara.clone(), params).await,
                     };
                     matara.respond(&id, reply);
                 });
             }
-            "workbench/prepare" | "timer/fired" => {
+            "workbench/prepare" | "timer/fired" | "image/generate" => {
                 matara.refuse(&id, INVALID_REQUEST, "Invalid Request")
             }
             _ => matara.refuse(&id, METHOD_NOT_FOUND, "Method not found"),
@@ -416,9 +460,156 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
     tracing::info!("Matara disconnected");
 }
 
+async fn image<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
+    let request = serde_json::from_value(params)
+        .map_err(|_| RpcError::invalid_params("Matara sent an unreadable image/generate."))?;
+    Ok(json!(extension.generate_image(matara, request).await?))
+}
+
 #[cfg(test)]
 mod tests {
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{
+        MaybeTlsStream, WebSocketStream, connect_async,
+        tungstenite::{Message as Frame, client::IntoClientRequest},
+    };
+
     use super::*;
+    use crate::image::{Output, Parameters};
+
+    struct Painter(Connection);
+
+    impl Extension for Painter {
+        fn connection(&self) -> &Connection {
+            &self.0
+        }
+
+        fn initialize(&self) -> Value {
+            json!({"hooks": []})
+        }
+
+        fn models(&self) -> Vec<Model> {
+            vec![Model {
+                name: "painter-1".into(),
+                output: Output::Image,
+                parameters: Parameters {
+                    aspect_ratio: vec!["1:1".into(), "16:9".into()],
+                    ..Default::default()
+                },
+            }]
+        }
+
+        async fn generate_image(
+            self: Arc<Self>,
+            matara: Arc<Matara>,
+            request: ImageRequest,
+        ) -> Result<GeneratedImage, RpcError> {
+            let path = format!("{}.png", request.path);
+            matara
+                .write_file(&request.workbench_id, &path, "https://files.example/cat")
+                .await?;
+            Ok(GeneratedImage {
+                path,
+                media_type: "image/png".into(),
+                warnings: vec!["resolution".into()],
+            })
+        }
+
+        async fn timer_fired(self: Arc<Self>, _matara: Arc<Matara>, _params: Value) -> Reply {
+            Ok(json!({}))
+        }
+    }
+
+    struct Socket(WebSocketStream<MaybeTlsStream<TcpStream>>);
+
+    impl Socket {
+        async fn send(&mut self, message: Value) {
+            self.0.send(Frame::text(message.to_string())).await.unwrap();
+        }
+
+        async fn receive(&mut self) -> Value {
+            let frame = self.0.next().await.unwrap().unwrap();
+            serde_json::from_str(frame.to_text().unwrap()).unwrap()
+        }
+    }
+
+    async fn connected() -> (Socket, Value) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let painter = Arc::new(Painter(Connection::new("key".into())));
+        tokio::spawn(async move {
+            axum::serve(listener, router(painter, Router::new()))
+                .await
+                .unwrap()
+        });
+        let mut request = format!("ws://{address}/matara")
+            .into_client_request()
+            .unwrap();
+        let bearer = "Bearer key".parse().unwrap();
+        request.headers_mut().insert("authorization", bearer);
+        let mut socket = Socket(connect_async(request).await.unwrap().0);
+        socket
+            .send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}))
+            .await;
+        let announcement = socket.receive().await["result"].take();
+        (socket, announcement)
+    }
+
+    async fn asked_for_an_image() -> (Socket, Value) {
+        let (mut socket, _) = connected().await;
+        socket
+            .send(
+                json!({"jsonrpc": "2.0", "id": 2, "method": "image/generate", "params": {
+                    "workbenchId": "wb_1", "model": "painter-1", "prompt": "A cat",
+                    "resolution": "2K", "path": "images/cat",
+                }}),
+            )
+            .await;
+        let file_write = socket.receive().await;
+        (socket, file_write)
+    }
+
+    #[tokio::test]
+    async fn an_extension_declares_its_models() {
+        let (_socket, announcement) = connected().await;
+        assert_eq!(
+            announcement["models"],
+            json!([{"name": "painter-1", "output": "image", "parameters": {"aspectRatio": ["1:1", "16:9"]}}])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_is_answered_once_its_file_is_written() {
+        let (mut socket, file_write) = asked_for_an_image().await;
+        assert_eq!(file_write["method"], "file/write");
+        assert_eq!(
+            file_write["params"],
+            json!({"workbenchId": "wb_1", "path": "images/cat.png", "from": "https://files.example/cat"})
+        );
+        socket
+            .send(json!({"jsonrpc": "2.0", "id": file_write["id"], "result": {}}))
+            .await;
+        assert_eq!(
+            socket.receive().await,
+            json!({"jsonrpc": "2.0", "id": 2, "result": {
+                "path": "images/cat.png", "mediaType": "image/png", "warnings": ["resolution"],
+            }})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_transfer_answers_with_its_reason() {
+        let (mut socket, file_write) = asked_for_an_image().await;
+        socket
+            .send(json!({"jsonrpc": "2.0", "id": file_write["id"], "error": {
+                "code": -32008, "message": "Transfer failed", "data": "the server answered 403",
+            }}))
+            .await;
+        assert_eq!(
+            socket.receive().await["error"],
+            json!({"code": -32008, "message": "Transfer failed: the server answered 403"})
+        );
+    }
 
     #[tokio::test]
     async fn an_unanswered_request_fails_and_is_forgotten() {
