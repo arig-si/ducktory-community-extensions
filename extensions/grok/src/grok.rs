@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ducktory_extension_sdk::{Failure, HttpResult, ImageRequest, RpcError};
+use ducktory_extension_sdk::{Failure, HttpResult, RpcError};
 use openidconnect::{
     AdditionalProviderMetadata, ClientId, DeviceAuthorizationUrl, DeviceCodeErrorResponseType,
     EndpointMaybeSet, EndpointNotSet, EndpointSet, ErrorResponseType, IssuerUrl, Nonce,
@@ -13,8 +13,9 @@ use openidconnect::{
         CoreResponseType, CoreSubjectIdentifierType, CoreTokenResponse,
     },
 };
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::session::{Account, Session};
@@ -31,7 +32,10 @@ const SCOPES: [&str; 5] = [
     "api:access",
 ];
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 60);
-const IMAGE_TIMEOUT: Duration = Duration::from_secs(120);
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const POLL_EVERY: Duration = Duration::from_secs(5);
+/// Leaves time to put the video in the Workbench before Matara stops waiting, at 10 minutes.
+const VIDEO_TIMEOUT: Duration = Duration::from_secs(8 * 60);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Endpoints {
@@ -69,27 +73,11 @@ pub(crate) struct Grok {
     http: reqwest::Client,
     issuer: IssuerUrl,
     api: String,
-}
-
-#[derive(Deserialize)]
-struct Images {
-    data: Vec<Image>,
-}
-
-/// An image xAI made, at an address that works for a short time.
-#[derive(Deserialize)]
-pub(crate) struct Image {
-    pub url: String,
-    pub mime_type: String,
-}
-
-#[derive(Deserialize)]
-struct Refusal {
-    error: String,
+    poll_every: Duration,
 }
 
 impl Grok {
-    pub fn new(issuer: &str, api: &str) -> anyhow::Result<Self> {
+    pub fn new(issuer: &str, api: &str, poll_every: Duration) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("ducktory-grok/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -100,6 +88,7 @@ impl Grok {
             http,
             issuer: IssuerUrl::new(issuer.into())?,
             api: api.into(),
+            poll_every,
         })
     }
 
@@ -196,48 +185,67 @@ impl Grok {
         Ok(())
     }
 
-    pub async fn image(
+    pub async fn images(
         &self,
         session: &Session,
-        request: &ImageRequest,
-    ) -> Result<Image, RpcError> {
-        let mut body = json!({"model": request.model, "prompt": request.prompt});
-        if let Some(ratio) = &request.aspect_ratio {
-            body["aspect_ratio"] = json!(ratio);
-        }
-        if let Some(resolution) = &request.resolution {
-            body["resolution"] = json!(resolution.to_lowercase());
-        }
-        let answer = self
-            .http
-            .post(format!("{}/images/generations", self.api))
-            .timeout(IMAGE_TIMEOUT)
-            .bearer_auth(&session.access_token)
-            .json(&body)
-            .send()
+        endpoint: &str,
+        body: &Value,
+    ) -> Result<Value, RpcError> {
+        let request = self.http.post(format!("{}/{endpoint}", self.api));
+        answer(request.timeout(IMAGE_TIMEOUT).json(body), session).await
+    }
+
+    /// Starts the video and waits until xAI has made it.
+    pub async fn video(
+        &self,
+        session: &Session,
+        endpoint: &str,
+        body: &Value,
+    ) -> Result<Value, RpcError> {
+        let request = self.http.post(format!("{}/{endpoint}", self.api));
+        let started = answer(request.json(body), session).await?;
+        let id = started["request_id"]
+            .as_str()
+            .ok_or_else(|| RpcError::internal("xAI did not say which video it started."))?;
+        tokio::time::timeout(VIDEO_TIMEOUT, self.finished(session, id))
             .await
-            .map_err(|error| {
-                RpcError::internal(if error.is_timeout() {
-                    "xAI did not answer in time."
-                } else {
-                    "xAI could not be reached."
-                })
-            })?;
-        let status = answer.status();
-        if !status.is_success() {
-            let reason = match answer.json::<Refusal>().await {
-                Ok(refusal) => format!("xAI refused the image ({status}): {}", refusal.error),
-                Err(_) => format!("xAI refused the image ({status})."),
+            .unwrap_or_else(|_| {
+                Err(RpcError::internal(format!(
+                    "xAI was still making the video after {} minutes. Its request id is {id}.",
+                    VIDEO_TIMEOUT.as_secs() / 60
+                )))
+            })
+    }
+
+    async fn finished(&self, session: &Session, id: &str) -> Result<Value, RpcError> {
+        loop {
+            tokio::time::sleep(self.poll_every).await;
+            let request = self
+                .http
+                .get(format!("{}/videos/{id}", self.api))
+                .bearer_auth(&session.access_token);
+            // The video goes on at xAI, so a poll that fails on the way is asked again.
+            let polled = match request.send().await {
+                Ok(polled)
+                    if !polled.status().is_server_error()
+                        && polled.status() != StatusCode::TOO_MANY_REQUESTS =>
+                {
+                    polled
+                }
+                _ => continue,
             };
-            tracing::warn!("{reason}");
-            return Err(RpcError::internal(reason));
+            let video = read(polled).await?;
+            match video["status"].as_str() {
+                Some("pending") => {}
+                Some("failed") => {
+                    let reason = video["error"]["message"]
+                        .as_str()
+                        .unwrap_or("no reason given");
+                    return Err(refused(format!("xAI could not make the video: {reason}")));
+                }
+                _ => return Ok(video),
+            }
         }
-        answer
-            .json::<Images>()
-            .await
-            .ok()
-            .and_then(|images| images.data.into_iter().next())
-            .ok_or_else(|| RpcError::internal("xAI answered without an image."))
     }
 
     async fn client(&self) -> HttpResult<Client> {
@@ -260,6 +268,36 @@ impl Grok {
                 upstream()
             })
     }
+}
+
+async fn answer(request: reqwest::RequestBuilder, session: &Session) -> Result<Value, RpcError> {
+    let request = request.bearer_auth(&session.access_token);
+    let answer = request.send().await.map_err(|error| {
+        RpcError::internal(if error.is_timeout() {
+            "xAI did not answer in time."
+        } else {
+            "xAI could not be reached."
+        })
+    })?;
+    read(answer).await
+}
+
+async fn read(answer: reqwest::Response) -> Result<Value, RpcError> {
+    let status = answer.status();
+    let body = answer.json::<Value>().await;
+    if !status.is_success() {
+        return Err(refused(match body.as_ref().map(|body| &body["error"]) {
+            Ok(Value::String(error)) => format!("xAI refused ({status}): {error}"),
+            Ok(error) if !error.is_null() => format!("xAI refused ({status}): {error}"),
+            _ => format!("xAI refused ({status})."),
+        }));
+    }
+    body.map_err(|_| RpcError::internal("xAI's answer could not be read."))
+}
+
+fn refused(reason: String) -> RpcError {
+    tracing::warn!("{reason}");
+    RpcError::internal(reason)
 }
 
 /// A renewal may leave the refresh token out, which then stays the `old` one.

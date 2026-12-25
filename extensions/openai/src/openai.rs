@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 pub(crate) const API: &str = "https://api.openai.com/v1";
-/// OpenAI documents up to two minutes for an image.
-const IMAGE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// OpenAI documents up to two minutes for a complex prompt. Matara waits 10 minutes in all.
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(9 * 60);
 
 pub(crate) struct OpenAi {
     client: Client,

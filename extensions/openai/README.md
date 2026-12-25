@@ -22,6 +22,6 @@ As an Owner, open **Settings** in Matara and choose **Add API key** on the OpenA
 
 ## Generate images
 
-Agents can use OpenAI's models `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`, `gpt-image-2.5-flare` and `gpt-image-2.5-sunburst`, at 1K, 2K and 4K and in aspect ratios from 1:3 to 3:1. Without either option OpenAI chooses the size. OpenAI calls sizes above 2560x1440 experimental for its 2.5 models, and may ask you to verify your organization before it generates images.
+With a key, agents find OpenAI's models `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` and `gpt-image-2.5-flare`. They write the input of [OpenAI's image generation](https://developers.openai.com/api/reference/resources/images/methods/generate) themselves: size, quality, background, output format and the rest. OpenAI gives GIF and SVG output to some projects only, and may ask you to verify your organization before it generates images. When it refuses, the agent reads OpenAI's reason.
 
-The image goes into the Workbench through a command there, which needs `sh` and `base64`.
+The images go into the Workbench through a command there, which needs `sh` and `base64`.
