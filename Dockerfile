@@ -5,9 +5,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY sdk sdk
 COPY extensions extensions
+# Every checkout builds in the same target cache, and Cargo tells changed files by their time alone.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=ducktory-community-extensions-target-${TARGETARCH},target=/src/target,sharing=locked \
-    cargo build --locked --release \
+    find sdk extensions -type f -exec touch {} + \
+ && cargo build --locked --release \
  && mkdir /binaries \
  && for extension in extensions/*; do \
       install -m 0755 "target/release/ducktory-${extension#extensions/}" /binaries/ || exit 1; \
