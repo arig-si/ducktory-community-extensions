@@ -12,13 +12,6 @@ const IMAGE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 pub(crate) struct OpenAi {
     client: Client,
     api: String,
-    key: String,
-}
-
-pub(crate) enum KeyCheck {
-    Accepted,
-    /// With OpenAI's error code.
-    Refused(String),
 }
 
 #[derive(Default, Deserialize)]
@@ -33,7 +26,7 @@ struct ErrorDetails {
 }
 
 impl OpenAi {
-    pub fn new(api: &str, key: String) -> anyhow::Result<Self> {
+    pub fn new(api: &str) -> anyhow::Result<Self> {
         let client = Client::builder()
             .user_agent(concat!("ducktory-openai/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -44,24 +37,24 @@ impl OpenAi {
         Ok(Self {
             client,
             api: api.to_owned(),
-            key,
         })
     }
 
-    pub async fn check_key(&self) -> HttpResult<KeyCheck> {
-        let response = self
+    /// Whether OpenAI knows the key. One that may not list models is refused with 403 and is known.
+    pub async fn accepts(&self, key: &str) -> HttpResult<bool> {
+        let request = self
             .client
             .get(format!("{}/models", self.api))
-            .bearer_auth(&self.key)
-            .send()
-            .await
-            .map_err(|_| upstream())?;
+            .bearer_auth(key)
+            .build();
+        // Characters that no key has.
+        let Ok(request) = request else {
+            return Ok(false);
+        };
+        let response = self.client.execute(request).await.map_err(|_| upstream())?;
         match response.status() {
-            status if status.is_success() => Ok(KeyCheck::Accepted),
-            status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
-                let code = error(response).await.code;
-                Ok(KeyCheck::Refused(code.unwrap_or(status.to_string())))
-            }
+            status if status.is_success() || status == StatusCode::FORBIDDEN => Ok(true),
+            StatusCode::UNAUTHORIZED => Ok(false),
             status => {
                 tracing::warn!("OpenAI answered the key check with {status}");
                 Err(upstream())
@@ -70,11 +63,11 @@ impl OpenAi {
     }
 
     /// Sends `request` to OpenAI's image generation and returns its answer unchanged.
-    pub async fn generate_image(&self, request: &Value) -> HttpResult<Value> {
+    pub async fn generate_image(&self, key: &str, request: &Value) -> HttpResult<Value> {
         let response = self
             .client
             .post(format!("{}/images/generations", self.api))
-            .bearer_auth(&self.key)
+            .bearer_auth(key)
             .timeout(IMAGE_TIMEOUT)
             .json(request)
             .send()

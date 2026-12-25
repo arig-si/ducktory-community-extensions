@@ -57,6 +57,7 @@ pub(crate) fn models() -> Vec<Model> {
 
 pub(crate) async fn generate(
     openai: &OpenAi,
+    key: &str,
     matara: &Matara,
     request: ImageRequest,
 ) -> Result<GeneratedImage, RpcError> {
@@ -66,6 +67,7 @@ pub(crate) async fn generate(
     )?;
     let answer = openai
         .generate_image(
+            key,
             &json!({"model": request.model, "prompt": request.prompt, "size": size, "n": 1}),
         )
         .await?;

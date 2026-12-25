@@ -7,20 +7,20 @@ use tokio::{io::AsyncWriteExt, process::Command};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
-use crate::tests::{Socket, connect, openai};
+use crate::tests::{KEY, Socket, StandIn, connect};
 
 /// The first bytes of a PNG, in base64.
 const PNG: &str = "iVBORw0KGgoAAAAN";
 
-/// Answers `workbench/exec` by running the command in a folder, until the image is answered.
+/// Answers `storage/get` with a key and `workbench/exec` by running the command in a folder, until the image is answered.
 async fn asked_for_an_image(
     status: StatusCode,
     answer: Value,
     options: Value,
     workbench: &Path,
 ) -> (Value, Option<Value>, usize) {
-    let (openai, requests) = openai(status, answer).await;
-    let (mut socket, _) = connect(Some(openai)).await;
+    let (stand_in, openai) = StandIn::start(status, answer).await;
+    let (mut socket, _) = connect(openai).await;
     let mut params = json!({
         "workbenchId": "wb_1", "model": "gpt-image-2.6-flare", "prompt": "A duck",
         "path": "images/a duck",
@@ -40,12 +40,21 @@ async fn asked_for_an_image(
         longest = longest.max(text.len());
         let message: Value = serde_json::from_str(&text).unwrap();
         if message["id"] == 2 && message.get("method").is_none() {
-            let sent = requests.lock().unwrap().first().map(|one| one.1.clone());
+            let sent = stand_in
+                .requests
+                .lock()
+                .unwrap()
+                .first()
+                .map(|one| one.1.clone());
             return (message, sent, longest);
         }
-        assert_eq!(message["method"], "workbench/exec");
-        assert_eq!(message["params"]["workbenchId"], "wb_1");
-        let result = run(&message["params"], workbench).await;
+        let result = if message["method"] == "storage/get" {
+            json!({"value": KEY, "secret": true})
+        } else {
+            assert_eq!(message["method"], "workbench/exec");
+            assert_eq!(message["params"]["workbenchId"], "wb_1");
+            run(&message["params"], workbench).await
+        };
         let reply = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
         socket.send(Message::text(reply.to_string())).await.unwrap();
     }
@@ -169,4 +178,22 @@ fn every_size_is_one_openai_accepts() {
     assert_eq!(size(None, Some("2K")).unwrap(), "2048x2048");
     assert_eq!(size(Some("1:1"), None).unwrap(), "1024x1024");
     assert_eq!(size(None, None).unwrap(), "auto");
+}
+
+#[tokio::test]
+async fn an_agent_reads_that_openai_is_not_connected() {
+    let (_, openai) = StandIn::start(StatusCode::OK, json!({})).await;
+    let (mut socket, _) = connect(openai).await;
+    let request = json!({"jsonrpc": "2.0", "id": 2, "method": "image/generate", "params": {
+        "workbenchId": "wb_1", "model": "gpt-image-2.6-flare", "prompt": "A duck", "path": "duck",
+    }});
+    let send = Message::text(request.to_string());
+    socket.send(send).await.unwrap();
+    let asked: Value = serde_json::from_str(&next(&mut socket).await).unwrap();
+    assert_eq!(asked["method"], "storage/get");
+    let nothing = json!({"jsonrpc": "2.0", "id": asked["id"], "result": null});
+    let send = Message::text(nothing.to_string());
+    socket.send(send).await.unwrap();
+    let reply = next(&mut socket).await;
+    assert!(reply.contains("OpenAI is not connected."), "{reply}");
 }

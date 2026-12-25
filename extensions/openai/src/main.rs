@@ -6,26 +6,37 @@ use std::{env, sync::Arc};
 
 use anyhow::Result;
 use ducktory_extension_sdk::{
-    Connection, Extension, GeneratedImage, ImageRequest, Matara, Model, Reply, RpcError, router,
+    Connection, Extension, Failure, GeneratedImage, HttpResult, ImageRequest, Matara, Model, Reply,
+    RpcError, router,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use uuid::Uuid;
 
 use openai::OpenAi;
 
+/// Where the key is in Extension storage.
+const API_KEY: &str = "api_key";
+
 struct Service {
-    openai: Option<OpenAi>,
+    openai: OpenAi,
     connection: Connection,
+    remove_secret: String,
 }
 
 type State = Arc<Service>;
 
 impl Service {
-    fn new(extension_key: String, openai: Option<OpenAi>) -> Self {
+    fn new(extension_key: String, openai: OpenAi) -> Self {
         Self {
             openai,
             connection: Connection::new(extension_key),
+            remove_secret: Uuid::new_v4().to_string(),
         }
+    }
+
+    fn matara(&self) -> HttpResult<Arc<Matara>> {
+        self.connection.matara().ok_or_else(Failure::internal)
     }
 }
 
@@ -42,12 +53,8 @@ impl Extension for Service {
         })
     }
 
-    /// None without a key, so agents are not offered a model that cannot answer.
     fn models(&self) -> Vec<Model> {
-        self.openai
-            .as_ref()
-            .map(|_| image::models())
-            .unwrap_or_default()
+        image::models()
     }
 
     async fn generate_image(
@@ -55,11 +62,12 @@ impl Extension for Service {
         matara: Arc<Matara>,
         request: ImageRequest,
     ) -> Result<GeneratedImage, RpcError> {
-        let openai = self
-            .openai
-            .as_ref()
-            .ok_or_else(|| RpcError::internal("No OpenAI API key is set."))?;
-        image::generate(openai, &matara, request).await
+        let key: String = matara.stored(API_KEY).await?.ok_or_else(|| {
+            RpcError::internal(
+                "OpenAI is not connected. An Owner adds an API key on the Settings page.",
+            )
+        })?;
+        image::generate(&self.openai, &key, &matara, request).await
     }
 
     async fn timer_fired(self: Arc<Self>, _matara: Arc<Matara>, _params: Value) -> Reply {
@@ -70,11 +78,7 @@ impl Extension for Service {
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
-    let openai = env::var("OPENAI_API_KEY")
-        .ok()
-        .filter(|key| !key.is_empty())
-        .map(|key| OpenAi::new(openai::API, key))
-        .transpose()?;
+    let openai = OpenAi::new(openai::API)?;
     let state = Service::new(env::var("MATARA_EXTENSION_KEY")?, openai);
 
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
