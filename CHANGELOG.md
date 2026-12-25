@@ -11,7 +11,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Added
 
-- The ElevenLabs Extension, `ai.ducktory.elevenlabs`: agents make speech, dialogue, sound effects and music with ElevenLabs's models and the account's own voices, on the API key an Owner adds on the Settings page. The image runs it with the command `ducktory-elevenlabs`. (#PR)
+- The ElevenLabs Extension, `ai.ducktory.elevenlabs`: agents make speech, dialogue, sound effects and music with ElevenLabs's models and the account's own voices, on the API key an Owner adds on the Settings page. The image runs it with the command `ducktory-elevenlabs`. (#13)
 - The Grok Extension, `ai.ducktory.grok`: an Owner signs the installation in with their Grok subscription from the Settings page, and agents generate and edit images and videos with xAI's models on it, each with its full input. The image runs it with the command `ducktory-grok`. (#5, #9)
 - The OpenAI Extension, `ai.ducktory.openai`: agents generate images with OpenAI's models and all their options, on the API key an Owner adds on the Settings page. The image runs it with the command `ducktory-openai`. (#6, #9)
 - The ChatGPT Extension, `ai.ducktory.chatgpt`: an Owner signs the installation in to their ChatGPT account from the Settings page. The image runs it with the command `ducktory-chatgpt`. (#2)
