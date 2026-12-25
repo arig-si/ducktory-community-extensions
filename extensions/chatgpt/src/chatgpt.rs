@@ -22,6 +22,7 @@ use crate::session::{Account, Session};
 pub(crate) const ISSUER: &str = "https://auth.openai.com";
 const REGISTRATION: &str = "dynamic_agent_client";
 const AGENT_NAME: &str = "Ducktory";
+pub(crate) const API: &str = "https://api.openai.com/v1";
 const RESOURCE: &str = "https://api.openai.com/v1";
 const PLAN_USE: &str = "chatgpt.tokens.use.direct";
 const SCOPES: [&str; 5] = [
@@ -75,6 +76,20 @@ type Client = CoreClient<
 pub(crate) struct ChatGpt {
     http: reqwest::Client,
     issuer: IssuerUrl,
+    api: String,
+    /// Without a limit on the whole answer, which streams for as long as the model works.
+    streaming: reqwest::Client,
+}
+
+#[derive(Deserialize)]
+struct Catalog {
+    models: Vec<Listed>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    slug: String,
+    visibility: String,
 }
 
 /// A sign-in on its way through the owner's browser.
@@ -87,7 +102,7 @@ pub(crate) struct Attempt {
 }
 
 impl ChatGpt {
-    pub fn new(issuer: &str) -> anyhow::Result<Self> {
+    pub fn new(issuer: &str, api: &str) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("ducktory-chatgpt/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -97,7 +112,47 @@ impl ChatGpt {
         Ok(Self {
             http,
             issuer: IssuerUrl::new(issuer.into())?,
+            api: api.into(),
+            streaming: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .build()?,
         })
+    }
+
+    /// The IDs of the models the plan offers, in OpenAI's order.
+    pub async fn models(&self, session: &Session) -> HttpResult<Vec<String>> {
+        let catalog: Catalog = self
+            .http
+            .get(format!("{}/models", self.api))
+            .bearer_auth(&session.access_token)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| upstream())?
+            .json()
+            .await
+            .map_err(|_| upstream())?;
+        Ok(catalog
+            .models
+            .into_iter()
+            .filter(|model| model.visibility == "list")
+            .map(|model| model.slug)
+            .collect())
+    }
+
+    pub async fn respond(
+        &self,
+        session: &Session,
+        request: &serde_json::Value,
+    ) -> HttpResult<reqwest::Response> {
+        self.streaming
+            .post(format!("{}/responses", self.api))
+            .bearer_auth(&session.access_token)
+            .json(request)
+            .send()
+            .await
+            .map_err(|_| upstream())
     }
 
     pub async fn begin(

@@ -89,6 +89,21 @@ pub trait Extension: Send + Sync + 'static {
         async { Ok(json!({})) }
     }
 
+    /// Answers `inference/open`.
+    fn open_inference(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        params: Value,
+    ) -> impl Future<Output = Reply> + Send {
+        let _ = (matara, params);
+        async {
+            Err(RpcError {
+                code: METHOD_NOT_FOUND,
+                message: "This Extension offers no models.".into(),
+            })
+        }
+    }
+
     fn timer_fired(
         self: Arc<Self>,
         matara: Arc<Matara>,
@@ -392,18 +407,18 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                 }
             }
             "initialize" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
-            "workbench/prepare" | "timer/fired" if initialized => {
+            "workbench/prepare" | "inference/open" | "timer/fired" if initialized => {
                 let (extension, matara) = (extension.clone(), matara.clone());
                 handlers.spawn(async move {
-                    let reply = if method == "timer/fired" {
-                        extension.timer_fired(matara.clone(), params).await
-                    } else {
-                        extension.prepare(matara.clone(), params).await
+                    let reply = match method.as_str() {
+                        "timer/fired" => extension.timer_fired(matara.clone(), params).await,
+                        "inference/open" => extension.open_inference(matara.clone(), params).await,
+                        _ => extension.prepare(matara.clone(), params).await,
                     };
                     matara.respond(&id, reply);
                 });
             }
-            "workbench/prepare" | "timer/fired" => {
+            "workbench/prepare" | "inference/open" | "timer/fired" => {
                 matara.refuse(&id, INVALID_REQUEST, "Invalid Request")
             }
             _ => matara.refuse(&id, METHOD_NOT_FOUND, "Method not found"),
