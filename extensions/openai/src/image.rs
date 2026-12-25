@@ -1,40 +1,37 @@
 use std::time::Duration;
 
 use ducktory_extension_sdk::{
-    GeneratedImage, ImageRequest, Matara, Model, Output, Parameters, RpcError,
+    GeneratedMedia, Matara, MediaFile, MediaKind, MediaModel, MediaModelDetails, MediaRequest,
+    RpcError,
 };
-use serde_json::{Value, json};
+use serde_json::json;
+use uuid::Uuid;
 
 use crate::openai::OpenAi;
 
-const MODELS: [&str; 4] = [
-    "gpt-image-2.6-flare",
-    "gpt-image-2.6-sunburst",
-    "gpt-image-2.5-flare",
-    "gpt-image-2.5-sunburst",
+/// The best first, with OpenAI's own words for what each is for.
+const MODELS: [(&str, &str); 4] = [
+    (
+        "gpt-image-2.6-sunburst",
+        "Images from text, for detailed visual work. OpenAI's latest.",
+    ),
+    (
+        "gpt-image-2.6-flare",
+        "Images from text, for fast iteration. OpenAI's latest.",
+    ),
+    (
+        "gpt-image-2.5-sunburst",
+        "Images from text, for workflows where precision matters most. The generation before 2.6.",
+    ),
+    (
+        "gpt-image-2.5-flare",
+        "Images from text, for fast, high-quality everyday images. The generation before 2.6.",
+    ),
 ];
-const ASPECT_RATIOS: [(&str, u32, u32); 11] = [
-    ("1:1", 1, 1),
-    ("3:2", 3, 2),
-    ("2:3", 2, 3),
-    ("4:3", 4, 3),
-    ("3:4", 3, 4),
-    ("16:9", 16, 9),
-    ("9:16", 9, 16),
-    ("2:1", 2, 1),
-    ("1:2", 1, 2),
-    ("3:1", 3, 1),
-    ("1:3", 1, 3),
-];
-/// With the most pixels an image of that resolution has. For 4K it is OpenAI's own limit.
-const RESOLUTIONS: [(&str, u32); 3] = [
-    ("1K", 1024 * 1024),
-    ("2K", 2048 * 2048),
-    ("4K", 3840 * 2160),
-];
-/// OpenAI takes edges that are multiples of this.
-const EDGE_STEP: u32 = 16;
-const LONGEST_EDGE: u32 = 3840;
+/// `CreateImageRequest` of OpenAI's OpenAPI document, without `model`, what only its retired
+/// models take, `null` for a left-out value, what identifies an end user, and streaming.
+const INPUT_SCHEMA: &str = include_str!("image/input.json");
+const RETURNS: &str = "One image file for each of `n`, in `output_format`. `data` has the size, quality, background and format OpenAI used, and the tokens it counted.";
 
 /// Base64 characters in one message to Matara, which takes 8 MB. A multiple of 4, so each part
 /// decodes on its own.
@@ -42,103 +39,74 @@ const PART: usize = 6_000_000;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
 const ANSWER_MARGIN: Duration = Duration::from_secs(10);
 
-pub(crate) fn models() -> Vec<Model> {
+pub(crate) fn models(kind: Option<MediaKind>) -> Vec<MediaModel> {
+    if kind.is_some_and(|kind| kind != MediaKind::Image) {
+        return Vec::new();
+    }
     MODELS
-        .map(|name| Model {
+        .map(|(name, description)| MediaModel {
             name: name.into(),
-            output: Output::Image,
-            parameters: Parameters {
-                aspect_ratio: ASPECT_RATIOS.map(|(name, ..)| name.into()).to_vec(),
-                resolution: RESOLUTIONS.map(|(name, _)| name.into()).to_vec(),
-            },
+            kind: MediaKind::Image,
+            description: description.into(),
         })
         .to_vec()
+}
+
+pub(crate) fn model(name: &str) -> Result<MediaModelDetails, RpcError> {
+    if !MODELS.iter().any(|(known, _)| *known == name) {
+        return Err(RpcError::invalid_params(format!(
+            "OpenAI has no image model named {name}."
+        )));
+    }
+    Ok(MediaModelDetails {
+        input_schema: serde_json::from_str(INPUT_SCHEMA).expect("the input schema is JSON"),
+        returns: RETURNS.into(),
+    })
 }
 
 pub(crate) async fn generate(
     openai: &OpenAi,
     key: &str,
     matara: &Matara,
-    request: ImageRequest,
-) -> Result<GeneratedImage, RpcError> {
-    let size = size(
-        request.aspect_ratio.as_deref(),
-        request.resolution.as_deref(),
-    )?;
-    let answer = openai
-        .generate_image(
-            key,
-            &json!({"model": request.model, "prompt": request.prompt, "size": size, "n": 1}),
-        )
-        .await?;
-    let data = answer["data"][0]["b64_json"]
+    request: MediaRequest,
+) -> Result<GeneratedMedia, RpcError> {
+    let mut body = request.input;
+    body["model"] = json!(request.model);
+    let mut answer = openai.generate_image(key, &body).await?;
+    let format = answer["output_format"]
         .as_str()
-        .ok_or_else(|| RpcError::internal("OpenAI answered without image data."))?;
-    let (extension, media_type) = format(data)?;
-    let path = format!("{}.{extension}", request.path);
-    write(matara, &request.workbench_id, &path, data).await?;
-    Ok(GeneratedImage {
-        path,
-        media_type: media_type.into(),
-        warnings: ignored(&request, &size, &answer),
-    })
-}
-
-/// The largest size of that aspect ratio within the resolution.
-fn size(aspect_ratio: Option<&str>, resolution: Option<&str>) -> Result<String, RpcError> {
-    if aspect_ratio.is_none() && resolution.is_none() {
-        return Ok("auto".into());
-    }
-    let aspect_ratio = aspect_ratio.unwrap_or("1:1");
-    let resolution = resolution.unwrap_or("1K");
-    let Some((_, width, height)) = ASPECT_RATIOS
-        .iter()
-        .find(|(name, ..)| *name == aspect_ratio)
-    else {
-        let known = ASPECT_RATIOS.map(|(name, ..)| name).join(", ");
-        return Err(RpcError::invalid_params(format!(
-            "OpenAI's models have no aspect ratio {aspect_ratio}. Use one of {known}."
-        )));
+        .or(body["output_format"].as_str())
+        .unwrap_or("png");
+    let media_type = match format {
+        "svg" => "image/svg+xml".into(),
+        format => format!("image/{format}"),
     };
-    let Some((_, pixels)) = RESOLUTIONS.iter().find(|(name, _)| *name == resolution) else {
-        let known = RESOLUTIONS.map(|(name, _)| name).join(", ");
-        return Err(RpcError::invalid_params(format!(
-            "OpenAI's models have no resolution {resolution}. Use one of {known}."
-        )));
-    };
-    let (width, height) = (width * EDGE_STEP, height * EDGE_STEP);
-    let scale = (pixels / (width * height))
-        .isqrt()
-        .min(LONGEST_EDGE / width.max(height));
-    Ok(format!("{}x{}", width * scale, height * scale))
-}
-
-/// The options whose size OpenAI did not follow, by the size it says the image has.
-fn ignored(request: &ImageRequest, size: &str, answer: &Value) -> Vec<String> {
-    if size == "auto" || answer["size"].as_str().is_none_or(|made| made == size) {
-        return Vec::new();
+    let images = answer["data"].as_array().map(Vec::as_slice);
+    let mut files = Vec::new();
+    for image in images.unwrap_or_default() {
+        let data = image["b64_json"].as_str().ok_or_else(no_image)?;
+        // The agent may name the same folder again.
+        let id = Uuid::new_v4().simple().to_string();
+        let path = format!("{}/image-{}.{format}", request.folder, &id[..8]);
+        write(matara, &request.workbench_id, &path, data).await?;
+        files.push(MediaFile {
+            path,
+            media_type: media_type.clone(),
+        });
     }
-    [
-        ("aspectRatio", &request.aspect_ratio),
-        ("resolution", &request.resolution),
-    ]
-    .into_iter()
-    .filter(|(_, asked)| asked.is_some())
-    .map(|(name, _)| name.into())
-    .collect()
+    if files.is_empty() {
+        return Err(no_image());
+    }
+    let mut data = answer
+        .as_object_mut()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    data.retain(|name, _| !matches!(name.as_str(), "data" | "created"));
+    Ok(GeneratedMedia { files, data })
 }
 
-/// The file extension and media type, by the image's first bytes in base64.
-fn format(data: &str) -> Result<(&'static str, &'static str), RpcError> {
-    [
-        ("iVBORw0KGgo", "png", "image/png"),
-        ("/9j/", "jpg", "image/jpeg"),
-        ("UklGR", "webp", "image/webp"),
-    ]
-    .into_iter()
-    .find(|(start, ..)| data.starts_with(start))
-    .map(|(_, extension, media_type)| (extension, media_type))
-    .ok_or_else(|| RpcError::internal("OpenAI answered with an image of an unknown format."))
+fn no_image() -> RpcError {
+    RpcError::internal("OpenAI answered without image data.")
 }
 
 async fn write(

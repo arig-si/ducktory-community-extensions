@@ -22,7 +22,7 @@ use crate::{Service, State, openai::OpenAi, settings};
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 pub(crate) const KEY: &str = "sk-test-key";
 
-pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub(crate) type Requests = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
 
 async fn serve(router: Router) -> String {
@@ -198,17 +198,19 @@ fn answer(storage: &mut BTreeMap<String, Value>, request: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn it_introduces_itself_with_its_models() {
+async fn it_introduces_itself_to_matara() {
     let (_, openai) = StandIn::start(StatusCode::OK, json!({})).await;
     let (_, answer) = connect(openai).await;
-    assert_eq!(answer["title"], "OpenAI");
-    assert_eq!(answer["ui"], json!({"settings": "/settings"}));
-    let models = answer["models"].as_array().unwrap();
-    assert_eq!(models.len(), 4);
-    assert_eq!(models[0]["name"], "gpt-image-2.6-flare");
-    assert_eq!(models[0]["output"], "image");
-    let resolutions = &models[0]["parameters"]["resolution"];
-    assert_eq!(*resolutions, json!(["1K", "2K", "4K"]));
+    assert_eq!(
+        answer,
+        json!({
+            "protocolVersion": 1,
+            "hooks": [],
+            "title": "OpenAI",
+            "mediaModels": true,
+            "ui": {"settings": "/settings"},
+        })
+    );
 }
 
 #[tokio::test]
