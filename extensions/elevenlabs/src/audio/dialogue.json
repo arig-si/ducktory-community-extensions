@@ -1,0 +1,201 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "inputs"
+  ],
+  "properties": {
+    "inputs": {
+      "type": "array",
+      "description": "A list of dialogue inputs, each containing text and a voice ID which will be converted into speech. The maximum number of unique voice IDs is 10. For reliable generation, keep the total character count across all `inputs[].text` values at or below 2,000 characters per request. Longer requests can terminate early in streaming responses or return a validation error.",
+      "items": {
+        "type": "object",
+        "required": [
+          "text",
+          "voice_id"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to be converted into speech."
+          },
+          "voice_id": {
+            "type": "string",
+            "description": "The ID of the voice to be used for the generation."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "language_code": {
+      "type": "string",
+      "description": "Language code (ISO 639-1) used to enforce a language for the model and text normalization. If the model does not support the provided language code, it will be ignored. This parameter is not supported for multilingual_v2 models."
+    },
+    "settings": {
+      "type": "object",
+      "description": "Settings controlling the dialogue generation.",
+      "properties": {
+        "stability": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.5,
+          "description": "Determines how stable the voice is and the randomness between each generation. Lower values introduce broader emotional range for the voice. Higher values can result in a monotonous voice with limited emotion."
+        },
+        "similarity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.75,
+          "description": "Determines how strongly the model is guided while generating. Higher values make the model adhere more closely to the voice, at the cost of variation. Not supported by every model."
+        },
+        "clone_strength": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Controls how closely the output matches your professional voice clone samples (0–1). Lower values sound more versatile, while higher values preserve more of the original voice characteristics. We recommend 0 for most use cases, but if you do run into issues 0.5 could be a good fallback. Applies only to professional voice clones fine-tuned for the selected v4 model."
+        }
+      },
+      "additionalProperties": false
+    },
+    "previous_text": {
+      "type": "string",
+      "maxLength": 100,
+      "description": "The text that comes immediately before this generation, used to condition the model for prosodic continuity. A maximum of 100 characters can be sent. Not supported by every model."
+    },
+    "future_text": {
+      "type": "string",
+      "maxLength": 100,
+      "description": "The text that comes immediately after this generation, used to condition the model for prosodic continuity. A maximum of 100 characters can be sent. Not supported by every model."
+    },
+    "pronunciation_dictionary_locators": {
+      "type": "array",
+      "description": "A list of pronunciation dictionary locators (id, version_id) to be applied to the text. They will be applied in order. You may have up to 3 locators per request",
+      "items": {
+        "type": "object",
+        "required": [
+          "pronunciation_dictionary_id"
+        ],
+        "properties": {
+          "pronunciation_dictionary_id": {
+            "type": "string",
+            "description": "The ID of the pronunciation dictionary."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ID of the version of the pronunciation dictionary. If not provided, the latest version will be used."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "seed": {
+      "type": "integer",
+      "description": "If specified, our system will make a best effort to sample deterministically, such that repeated requests with the same seed and parameters should return the same result. Determinism is not guaranteed. Must be integer between 0 and 4294967295."
+    },
+    "apply_text_normalization": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "on",
+        "off"
+      ],
+      "default": "auto",
+      "description": "This parameter controls text normalization with three modes: 'auto', 'on', and 'off'. When set to 'auto', the system will automatically decide whether to apply text normalization (e.g., spelling out numbers). With 'on', text normalization will always be applied, while with 'off', it will be skipped."
+    },
+    "previous_request_ids": {
+      "type": "array",
+      "description": "A list of request_ids of dialogue generations that came before this one. Used to condition the model for continuity when splitting a large task into multiple requests. A maximum of 3 request_ids can be sent. The last request_id is the audio which is closest to the current request. Not supported by every model.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "next_request_ids": {
+      "type": "array",
+      "description": "A list of request_ids of dialogue generations that come after this one. Useful for maintaining continuity when regenerating a clip in the middle of a sequence. A maximum of 3 request_ids can be sent. The first request_id is the audio which is closest to the current request. Not supported by every model.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "audio_effects": {
+      "type": "object",
+      "description": "Audio effects applied to the generated audio. Unknown IDs return 404 with `param` naming the field. Reverb (`environment_id` with `send_level` above 0) and a non-zero `pan` produce stereo audio and are rejected with 400 for `ulaw_*`, `alaw_*`, and `pcm_*` output formats. Effects don't change the cost of the request.",
+      "properties": {
+        "filter_preset_id": {
+          "type": "string",
+          "description": "ID of a filter preset that colors the voice, such as `phone` or `old_radio`."
+        },
+        "distance": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0,
+          "description": "How far the speaker sounds from the microphone, from 0 (close, unchanged) to 1 (far). Higher values roll off low and high frequencies and, when an environment is set, shift the balance from the dry voice toward the reverb."
+        },
+        "environment_id": {
+          "type": "string",
+          "description": "ID of a reverb environment that places the voice in a space, such as `small_room` or `hall`. Reverb is rendered in stereo and adds a tail of up to several seconds after the speech ends."
+        },
+        "background_noise_id": {
+          "type": "string",
+          "description": "ID of a background noise bed looped under the voice, such as `cafe` or `keyboard`."
+        },
+        "send_level": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1,
+          "description": "How much of the voice feeds the reverb, from 0 (none) to 1 (full). Only applies when `environment_id` is set; 0 turns the reverb off."
+        },
+        "pan": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1,
+          "default": 0,
+          "description": "Stereo position of the voice, from -1 (hard left) through 0 (center) to 1 (hard right). Only the voice is panned; reverb and background noise stay centered."
+        }
+      },
+      "additionalProperties": false
+    },
+    "output_format": {
+      "enum": [
+        "alaw_8000",
+        "mp3_22050_32",
+        "mp3_24000_48",
+        "mp3_44100_128",
+        "mp3_44100_192",
+        "mp3_44100_32",
+        "mp3_44100_64",
+        "mp3_44100_96",
+        "opus_48000_128",
+        "opus_48000_192",
+        "opus_48000_32",
+        "opus_48000_64",
+        "opus_48000_96",
+        "pcm_16000",
+        "pcm_22050",
+        "pcm_24000",
+        "pcm_32000",
+        "pcm_44100",
+        "pcm_48000",
+        "pcm_8000",
+        "ulaw_8000",
+        "wav_16000",
+        "wav_22050",
+        "wav_24000",
+        "wav_32000",
+        "wav_44100",
+        "wav_48000",
+        "wav_8000"
+      ],
+      "default": "mp3_44100_128",
+      "description": "Output format of the generated audio. Formatted as codec_sample_rate_bitrate. So an mp3 with 22.05kHz sample rate at 32kbs is represented as mp3_22050_32. MP3 with 192kbps bitrate requires you to be subscribed to Creator tier or above. PCM and WAV formats with 44.1kHz sample rate requires you to be subscribed to Pro tier or above. Note that the μ-law format (sometimes written mu-law, often approximated as u-law) is commonly used for Twilio audio inputs.",
+      "type": "string"
+    },
+    "enable_logging": {
+      "type": "boolean",
+      "default": true,
+      "description": "When enable_logging is set to false zero retention mode will be used for the request. This will mean history features are unavailable for this request, including request stitching. Zero retention mode may only be used by enterprise customers."
+    }
+  }
+}

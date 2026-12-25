@@ -12,6 +12,8 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Added
 
+- The ElevenLabs Extension, `ai.ducktory.elevenlabs`: agents make speech, dialogue, sound effects and music with ElevenLabs's models and the account's own voices, on the API key an Owner adds on the Settings page. The image runs it with the command `ducktory-elevenlabs`. (#13)
+- An Extension built on the SDK can put a file it holds into a Workbench with `write_data`. (#13)
 - Agents can use the models of the ChatGPT plan: a Station's Ducktory Harness names `inference: ai.ducktory.chatgpt`. (#8)
 - Agents can use the chat models of a Grok subscription: a Station's Ducktory Harness names `inference: ai.ducktory.grok`. (#11)
 - An Extension built on the SDK can give agents their model with `get_inference`. (#8)
