@@ -37,6 +37,7 @@ const PROTOCOL_VERSION: i64 = 1;
 const MAX_MESSAGE_BYTES: usize = 8_000_000;
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const STORAGE_TIMEOUT: Duration = Duration::from_secs(10);
+const WORK_ITEM_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer than Matara waits for the Workbench's provider.
 const FILE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
@@ -104,6 +105,16 @@ pub trait Extension: Send + Sync + 'static {
     ) -> impl Future<Output = Reply> + Send {
         let _ = (matara, params);
         async { Ok(json!({})) }
+    }
+
+    /// Answers `inference/get`.
+    fn get_inference(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        params: Value,
+    ) -> impl Future<Output = Reply> + Send {
+        let _ = (matara, params);
+        async { Err(RpcError::method_not_found()) }
     }
 
     /// The media models of that kind, or all of them, the best first.
@@ -217,6 +228,17 @@ impl Matara {
         self.request("storage/delete", json!({"key": key}), STORAGE_TIMEOUT)
             .await?;
         Ok(())
+    }
+
+    pub async fn work_item_ended(&self, work_item: &str) -> Result<bool, RpcError> {
+        self.request(
+            "workItem/get",
+            json!({"workItemId": work_item}),
+            WORK_ITEM_TIMEOUT,
+        )
+        .await?["ended"]
+            .as_bool()
+            .ok_or_else(|| RpcError::internal("Matara sent an unreadable workItem/get result."))
     }
 
     pub async fn create_timer(&self, at: OffsetDateTime, payload: Value) -> Result<(), RpcError> {
@@ -508,14 +530,15 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                 }
             }
             "initialize" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
-            "workbench/prepare" | "timer/fired" | "mediaModel/list" | "mediaModel/get"
-            | "media/generate"
+            "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
+            | "mediaModel/get" | "media/generate"
                 if initialized =>
             {
                 let (extension, matara) = (extension.clone(), matara.clone());
                 handlers.spawn(async move {
                     let reply = match method.as_str() {
                         "timer/fired" => extension.timer_fired(matara.clone(), params).await,
+                        "inference/get" => extension.get_inference(matara.clone(), params).await,
                         "mediaModel/list" => list(extension, matara.clone(), params).await,
                         "mediaModel/get" => get_model(extension, matara.clone(), params).await,
                         "media/generate" => generate(extension, matara.clone(), params).await,
@@ -524,8 +547,10 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                     matara.respond(&id, reply);
                 });
             }
-            "workbench/prepare" | "timer/fired" | "mediaModel/list" | "mediaModel/get"
-            | "media/generate" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
+            "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
+            | "mediaModel/get" | "media/generate" => {
+                matara.refuse(&id, INVALID_REQUEST, "Invalid Request")
+            }
             _ => matara.refuse(&id, METHOD_NOT_FOUND, "Method not found"),
         }
     }
