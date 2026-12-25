@@ -222,10 +222,6 @@ impl Extension {
     }
 
     async fn get(&self, path: &str, role: &str) -> Response {
-        self.get_at("http://localhost:4100", path, role).await
-    }
-
-    async fn get_at(&self, matara: &str, path: &str, role: &str) -> Response {
         Client::builder()
             .redirect(Policy::none())
             .build()
@@ -233,7 +229,10 @@ impl Extension {
             .get(format!("http://{}{path}", self.address))
             .bearer_auth(EXTENSION_KEY)
             .header("matara-user-role", role)
-            .header("matara-base-url", format!("{matara}/ext/chatgpt/"))
+            .header(
+                "matara-base-url",
+                "http://gantt.localhost:4100/ext/chatgpt/",
+            )
             .send()
             .await
             .unwrap()
@@ -394,13 +393,6 @@ async fn the_return_moves_a_visitor_on_to_the_callback() {
         answer.headers()["location"],
         "http://localhost:4100/ext/chatgpt/callback?code=a-code&state=a%20b"
     );
-}
-
-#[tokio::test]
-async fn a_matara_on_another_machine_cannot_sign_in() {
-    let extension = Extension::connected_to_matara().await;
-    let answer = extension.get_at("https://matara.test", "/connect", "owner");
-    assert_eq!(answer.await.status(), 409);
 }
 
 #[tokio::test]

@@ -6,6 +6,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Changed
 
+- Sign-in with ChatGPT works at any local address of Ducktory, such as `<name>.localhost`.
 - The pages that Extensions serve themselves look like the Settings page and say Ducktory. (#4)
 - **Sign out** on the ChatGPT card signs out at once and returns to the Settings page. (#4)
 
