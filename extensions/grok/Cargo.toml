@@ -1,0 +1,26 @@
+[package]
+name = "ducktory-grok"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+ducktory-extension-sdk = { path = "../../sdk" }
+maud = { version = "0.28", features = ["axum"] }
+openidconnect = "4.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = "0.3"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[dev-dependencies]
+futures-util = "0.3"
+rand = "0.8"
+rsa = { version = "0.9", features = ["pem"] }
+time = { version = "0.3", features = ["parsing"] }
+tokio-tungstenite = "0.30"

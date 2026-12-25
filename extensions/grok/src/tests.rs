@@ -1,0 +1,485 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, LazyLock, Mutex},
+};
+
+use axum::{
+    Form, Json, Router,
+    http::StatusCode,
+    routing::{get, post},
+};
+use ducktory_extension_sdk::Extension as _;
+use futures_util::{SinkExt, StreamExt};
+use openidconnect::{
+    Audience, EmptyAdditionalClaims, EndUserEmail, IssuerUrl, JsonWebKeyId, PrivateSigningKey,
+    StandardClaims, SubjectIdentifier,
+    core::{
+        CoreIdToken, CoreIdTokenClaims, CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
+        CoreRsaPrivateSigningKey,
+    },
+};
+use rand::{SeedableRng, rngs::StdRng};
+use reqwest::{Client, Response, redirect::Policy};
+use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey};
+use serde_json::{Value, json};
+use time::{Duration, OffsetDateTime};
+use tokio::net::TcpListener;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+use crate::{Service, State, grok::Grok, settings};
+
+const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+const CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+const NOT_SIGNED_IN: &str = "<stack><text>Not signed in to Grok.</text>\
+    <button-link href=\"/connect\">Sign in with Grok</button-link></stack>";
+
+static SIGNING_KEY: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(|| {
+    let pem = RsaPrivateKey::new(&mut StdRng::seed_from_u64(37), 2048)
+        .unwrap()
+        .to_pkcs1_pem(Default::default())
+        .unwrap();
+    CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("key".into()))).unwrap()
+});
+
+type Forms = Arc<Mutex<Vec<HashMap<String, String>>>>;
+
+/// What the stand-in for xAI answers with, and what it was sent.
+#[derive(Clone)]
+struct XAi {
+    issuer: String,
+    device_error: Arc<Mutex<Option<&'static str>>>,
+    refresh_error: Arc<Mutex<Option<(StatusCode, &'static str)>>>,
+    rotates: Arc<Mutex<bool>>,
+    tells_account: Arc<Mutex<bool>>,
+    revoke_status: Arc<Mutex<StatusCode>>,
+    forms: Forms,
+}
+
+impl XAi {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let xai = Self {
+            issuer: format!("http://{}", listener.local_addr().unwrap()),
+            device_error: Arc::new(Mutex::new(Some("authorization_pending"))),
+            refresh_error: Arc::default(),
+            rotates: Arc::new(Mutex::new(true)),
+            tells_account: Arc::new(Mutex::new(true)),
+            revoke_status: Arc::new(Mutex::new(StatusCode::OK)),
+            forms: Forms::default(),
+        };
+        let issuer = xai.issuer.clone();
+        let discovery = json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "device_authorization_endpoint": format!("{issuer}/device/code"),
+            "token_endpoint": format!("{issuer}/token"),
+            "revocation_endpoint": format!("{issuer}/revoke"),
+            "jwks_uri": format!("{issuer}/jwks"),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+        });
+        let keys = CoreJsonWebKeySet::new(vec![SIGNING_KEY.as_verification_key()]);
+        let (devices, tokens, revocations) = (xai.clone(), xai.clone(), xai.clone());
+        let router = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(move || async move { Json(discovery) }),
+            )
+            .route("/jwks", get(move || async move { Json(keys) }))
+            .route(
+                "/device/code",
+                post(move |Form(form)| async move { devices.device(form) }),
+            )
+            .route(
+                "/token",
+                post(move |Form(form)| async move { tokens.token(form) }),
+            )
+            .route(
+                "/revoke",
+                post(move |Form(form)| async move {
+                    revocations.forms.lock().unwrap().push(form);
+                    *revocations.revoke_status.lock().unwrap()
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        xai
+    }
+
+    fn device(&self, form: HashMap<String, String>) -> Json<Value> {
+        self.forms.lock().unwrap().push(form);
+        Json(json!({
+            "device_code": "a-device-code",
+            "user_code": "ABCD-1234",
+            "verification_uri": "https://xai.test/device",
+            "verification_uri_complete": "https://xai.test/device?user_code=ABCD-1234",
+            "expires_in": 300,
+            "interval": 1,
+        }))
+    }
+
+    fn token(&self, form: HashMap<String, String>) -> (StatusCode, Json<Value>) {
+        let refused = |status, code| (status, Json(json!({"error": code})));
+        let first = form["grant_type"] != "refresh_token";
+        self.forms.lock().unwrap().push(form);
+        if first {
+            if let Some(code) = *self.device_error.lock().unwrap() {
+                return refused(StatusCode::BAD_REQUEST, code);
+            }
+        } else if let Some((status, code)) = *self.refresh_error.lock().unwrap() {
+            return refused(status, code);
+        }
+        let number = if first { 1 } else { 2 };
+        let mut answer = json!({
+            "access_token": format!("access-{number}"),
+            "token_type": "Bearer",
+            "expires_in": 21600,
+        });
+        if first || *self.rotates.lock().unwrap() {
+            answer["refresh_token"] = json!(format!("refresh-{number}"));
+        }
+        if first && *self.tells_account.lock().unwrap() {
+            answer["id_token"] = json!(self.id_token());
+        }
+        (StatusCode::OK, Json(answer))
+    }
+
+    fn id_token(&self) -> CoreIdToken {
+        let now = std::time::SystemTime::now();
+        let claims = CoreIdTokenClaims::new(
+            IssuerUrl::new(self.issuer.clone()).unwrap(),
+            vec![Audience::new(CLIENT_ID.into())],
+            (now + std::time::Duration::from_secs(600)).into(),
+            now.into(),
+            StandardClaims::new(SubjectIdentifier::new("user-1".into()))
+                .set_email(Some(EndUserEmail::new("ada@example.com".into()))),
+            EmptyAdditionalClaims {},
+        );
+        CoreIdToken::new(
+            claims,
+            &*SIGNING_KEY,
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn last_form(&self) -> HashMap<String, String> {
+        self.forms.lock().unwrap().last().unwrap().clone()
+    }
+}
+
+#[derive(Default)]
+struct Kept {
+    storage: BTreeMap<String, Value>,
+    timers: Vec<String>,
+}
+
+struct Extension {
+    xai: XAi,
+    state: State,
+    address: String,
+    matara: Arc<Mutex<Kept>>,
+}
+
+async fn serve(router: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    address
+}
+
+impl Extension {
+    async fn connected_to_matara() -> Self {
+        let xai = XAi::start().await;
+        let grok = Grok::new(&xai.issuer).unwrap();
+        let state = Arc::new(Service::new(EXTENSION_KEY.into(), grok));
+        let address = serve(crate::router(state.clone(), settings::routes())).await;
+
+        let mut request = format!("ws://{address}/matara")
+            .into_client_request()
+            .unwrap();
+        let bearer = format!("Bearer {EXTENSION_KEY}").parse().unwrap();
+        request.headers_mut().insert("authorization", bearer);
+        let (mut socket, _) = connect_async(request).await.unwrap();
+        let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}});
+        socket
+            .send(Message::text(initialize.to_string()))
+            .await
+            .unwrap();
+        socket.next().await.unwrap().unwrap();
+        let matara = Arc::<Mutex<Kept>>::default();
+        let kept = matara.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let answer = kept.lock().unwrap().answer(&request);
+                socket
+                    .send(Message::text(answer.to_string()))
+                    .await
+                    .unwrap();
+            }
+        });
+        Self {
+            xai,
+            state,
+            address,
+            matara,
+        }
+    }
+
+    async fn get(&self, path: &str, role: &str) -> Response {
+        Client::builder()
+            .redirect(Policy::none())
+            .build()
+            .unwrap()
+            .get(format!("http://{}{path}", self.address))
+            .bearer_auth(EXTENSION_KEY)
+            .header("matara-user-role", role)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn text(&self, path: &str) -> String {
+        self.get(path, "owner").await.text().await.unwrap()
+    }
+
+    /// The first answer of `/code` that is not the page that waits.
+    async fn answered(&self) -> Response {
+        for _ in 0..100 {
+            let answer = self.get("/code", "owner").await;
+            if !answer.headers().contains_key("refresh") {
+                return answer;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the sign-in did not end");
+    }
+
+    async fn sign_in(&self) {
+        *self.xai.device_error.lock().unwrap() = None;
+        self.get("/connect", "owner").await;
+        assert_eq!(self.answered().await.headers()["location"], "/settings");
+    }
+
+    async fn sign_out(&self) -> Response {
+        let state = self.state.sign_out_state.secret();
+        self.get(&format!("/signed-out?state={state}"), "owner")
+            .await
+    }
+
+    fn stored(&self, key: &str) -> Option<Value> {
+        self.matara.lock().unwrap().storage.get(key).cloned()
+    }
+
+    fn expire(&self) {
+        let mut matara = self.matara.lock().unwrap();
+        let session = matara.storage.get_mut("session").unwrap();
+        session["value"]["expires_at"] = json!(0);
+    }
+
+    async fn fire_timer(&self) -> bool {
+        let matara = self.state.matara().unwrap();
+        self.state
+            .clone()
+            .timer_fired(matara, json!({}))
+            .await
+            .is_ok()
+    }
+}
+
+impl Kept {
+    fn answer(&mut self, request: &Value) -> Value {
+        let params = &request["params"];
+        let key = params["key"].as_str().unwrap_or_default();
+        let result = match request["method"].as_str().unwrap() {
+            "storage/get" => self.storage.get(key).cloned().unwrap_or(Value::Null),
+            "storage/set" => {
+                let entry = json!({"value": params["value"], "secret": params["secret"]});
+                self.storage.insert(key.into(), entry);
+                json!({})
+            }
+            "storage/delete" => {
+                self.storage.remove(key);
+                json!({})
+            }
+            "timer/create" => {
+                self.timers.push(params["at"].as_str().unwrap().into());
+                json!({"timerId": "tmr_1"})
+            }
+            other => panic!("unexpected {other}"),
+        };
+        json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+    }
+}
+
+#[tokio::test]
+async fn only_matara_and_owners_reach_the_routes() {
+    let extension = Extension::connected_to_matara().await;
+    for path in ["/settings", "/connect", "/code", "/sign-out", "/signed-out"] {
+        assert_eq!(extension.get(path, "admin").await.status(), 403);
+        let without_key = reqwest::get(format!("http://{}{path}", extension.address));
+        assert_eq!(without_key.await.unwrap().status(), 401);
+    }
+}
+
+#[tokio::test]
+async fn an_owner_signs_in() {
+    let extension = Extension::connected_to_matara().await;
+    assert_eq!(extension.text("/settings").await, NOT_SIGNED_IN);
+    let nothing_to_wait_for = extension.get("/code", "owner").await;
+    assert_eq!(nothing_to_wait_for.headers()["location"], "/settings");
+
+    let answer = extension.get("/connect", "owner").await;
+    assert_eq!(answer.headers()["location"], "code");
+    let form = extension.xai.forms.lock().unwrap()[0].clone();
+    assert_eq!(form["client_id"], CLIENT_ID);
+    assert_eq!(
+        form["scope"],
+        "openid profile email offline_access grok-cli:access api:access"
+    );
+    let waiting = extension.get("/code", "owner").await;
+    assert_eq!(waiting.headers()["refresh"], "3");
+    let page = waiting.text().await.unwrap();
+    assert!(page.contains("<strong>ABCD-1234</strong>"), "{page}");
+    assert!(
+        page.contains("href=\"https://xai.test/device?user_code=ABCD-1234\""),
+        "{page}"
+    );
+    assert!(!page.contains("a-device-code"), "{page}");
+    assert_eq!(extension.text("/settings").await, NOT_SIGNED_IN);
+
+    *extension.xai.device_error.lock().unwrap() = None;
+    let done = extension.answered().await;
+    assert_eq!(done.headers()["location"], "/settings");
+    let form = extension.xai.last_form();
+    assert_eq!(
+        form["grant_type"],
+        "urn:ietf:params:oauth:grant-type:device_code"
+    );
+    assert_eq!(form["client_id"], CLIENT_ID);
+    assert_eq!(form["device_code"], "a-device-code");
+
+    assert_eq!(
+        extension.stored("account").unwrap(),
+        json!({"value": {"subject": "user-1", "email": "ada@example.com"}, "secret": false})
+    );
+    let session = extension.stored("session").unwrap();
+    assert_eq!(session["secret"], true);
+    assert_eq!(session["value"]["access_token"], "access-1");
+    assert_eq!(session["value"]["refresh_token"], "refresh-1");
+    assert_eq!(
+        extension.text("/settings").await,
+        "<stack><facts><fact label=\"Grok subscription\">ada@example.com</fact></facts>\
+         <button-link href=\"/sign-out\">Sign out</button-link></stack>"
+    );
+}
+
+#[tokio::test]
+async fn an_account_xai_does_not_tell_is_still_signed_in() {
+    let extension = Extension::connected_to_matara().await;
+    *extension.xai.tells_account.lock().unwrap() = false;
+    extension.sign_in().await;
+    assert_eq!(extension.stored("account"), None);
+    let card = extension.text("/settings").await;
+    assert!(card.contains(">Signed in</fact>"), "{card}");
+}
+
+#[tokio::test]
+async fn a_sign_in_that_xai_refuses_says_why() {
+    let extension = Extension::connected_to_matara().await;
+    for (code, text) in [
+        ("access_denied", "The sign-in was not approved at xAI."),
+        ("expired_token", "The code has expired."),
+        ("server_error", "xAI did not complete the request."),
+    ] {
+        *extension.xai.device_error.lock().unwrap() = Some(code);
+        extension.get("/connect", "owner").await;
+        let page = extension.answered().await.text().await.unwrap();
+        assert!(page.contains(text), "{page}");
+        assert_eq!(extension.stored("session"), None);
+    }
+}
+
+#[tokio::test]
+async fn the_session_is_renewed_before_it_expires() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    let timer = extension.matara.lock().unwrap().timers[0].clone();
+    let format = &time::format_description::well_known::Rfc3339;
+    let ahead = OffsetDateTime::parse(&timer, format).unwrap() - OffsetDateTime::now_utc();
+    assert!((Duration::minutes(354)..=Duration::minutes(355)).contains(&ahead));
+
+    assert!(extension.fire_timer().await);
+    let session = extension.stored("session").unwrap();
+    assert_eq!(session["value"]["access_token"], "access-1");
+
+    extension.expire();
+    assert!(extension.fire_timer().await);
+    let form = extension.xai.last_form();
+    assert_eq!(form["grant_type"], "refresh_token");
+    assert_eq!(form["client_id"], CLIENT_ID);
+    assert_eq!(form["refresh_token"], "refresh-1");
+    let session = extension.stored("session").unwrap();
+    assert_eq!(session["value"]["refresh_token"], "refresh-2");
+    assert_eq!(session["secret"], true);
+    assert_eq!(extension.matara.lock().unwrap().timers.len(), 2);
+
+    *extension.xai.rotates.lock().unwrap() = false;
+    extension.expire();
+    assert!(extension.fire_timer().await);
+    let session = extension.stored("session").unwrap();
+    assert_eq!(session["value"]["refresh_token"], "refresh-2");
+}
+
+#[tokio::test]
+async fn an_ended_session_asks_to_sign_in_again() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    extension.expire();
+    let answer_with = |status, code| {
+        *extension.xai.refresh_error.lock().unwrap() = Some((status, code));
+    };
+    answer_with(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    assert!(!extension.fire_timer().await);
+    assert!(extension.stored("session").is_some());
+
+    answer_with(StatusCode::BAD_REQUEST, "invalid_grant");
+    assert!(extension.fire_timer().await);
+    assert_eq!(extension.stored("session"), None);
+    let card = extension.text("/settings").await;
+    assert!(card.contains("The Grok session has ended."), "{card}");
+
+    extension.sign_in().await;
+    assert!(extension.stored("session").is_some());
+}
+
+#[tokio::test]
+async fn an_owner_signs_out() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    let page = extension.text("/sign-out").await;
+    assert!(page.contains(extension.state.sign_out_state.secret()));
+    let forged = extension.get("/signed-out?state=forged", "owner").await;
+    assert_eq!(forged.status(), 403);
+    assert!(extension.stored("session").is_some());
+
+    let answer = extension.sign_out().await;
+    assert_eq!(answer.headers()["location"], "/settings");
+    let form = extension.xai.last_form();
+    assert_eq!(form["token"], "refresh-1");
+    assert_eq!(form["token_type_hint"], "refresh_token");
+    assert_eq!(form["client_id"], CLIENT_ID);
+    assert!(extension.matara.lock().unwrap().storage.is_empty());
+
+    extension.sign_in().await;
+    *extension.xai.revoke_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
+    let page = extension.sign_out().await.text().await.unwrap();
+    assert!(page.contains("Signed out here only"), "{page}");
+    assert_eq!(extension.stored("session"), None);
+}
