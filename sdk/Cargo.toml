@@ -14,3 +14,7 @@ subtle = "2"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net"] }
+tokio-tungstenite = "0.30"
