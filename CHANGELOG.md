@@ -7,6 +7,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 ### Changed
 
 - The pages that Extensions serve themselves look like the Settings page and say Ducktory. (#4)
+- **Sign out** on the ChatGPT card signs out at once and returns to the Settings page. (#4)
 
 ### Added
 

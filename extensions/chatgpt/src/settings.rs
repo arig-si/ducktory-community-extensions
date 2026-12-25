@@ -1,13 +1,13 @@
 use axum::{
     Router,
-    extract::{Query, RawQuery, State as ExtractState},
+    extract::{Path, Query, RawQuery, State as ExtractState},
     http::HeaderMap,
     middleware,
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 use ducktory_extension_sdk::{Failure, HttpResult, base_url, card, owners_only, page};
-use maud::{Html, html};
+use maud::html;
 use openidconnect::{RedirectUrl, url::Url};
 use serde::Deserialize;
 
@@ -20,8 +20,7 @@ pub(crate) fn routes() -> Router<State> {
         .route("/settings", get(settings))
         .route("/connect", get(connect))
         .route("/callback", get(callback))
-        .route("/sign-out", get(confirm_sign_out))
-        .route("/signed-out", get(sign_out))
+        .route("/sign-out/{state}", get(sign_out))
         .route_layer(middleware::from_fn(owners_only))
         .route("/return", get(come_back))
 }
@@ -30,6 +29,8 @@ async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl I
     let matara = state.matara()?;
     let account = session::account(&matara).await?;
     let session = session::current(&state, &matara).await?;
+    // The link carries a secret, so that no other site can sign the owner out by linking here.
+    let sign_out = format!("/sign-out/{}", state.sign_out_state.secret());
     let fragment = html! {
         stack {
             @match (account, session) {
@@ -38,7 +39,7 @@ async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl I
                         fact label="ChatGPT account" { (account.email.unwrap_or(account.subject)) }
                     }
                     text tone="muted" { (CONDITIONS) }
-                    button-link href="/sign-out" { "Sign out" }
+                    button-link href=(sign_out) { "Sign out" }
                 }
                 (account, _) => {
                     @if account.is_some() {
@@ -49,7 +50,7 @@ async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl I
                     text tone="muted" { (CONDITIONS) }
                     button-link href="/connect" { "Sign in with ChatGPT" }
                     @if account.is_some() {
-                        button-link href="/sign-out" { "Sign out" }
+                        button-link href=(sign_out) { "Sign out" }
                     }
                 }
             }
@@ -118,30 +119,11 @@ async fn callback(
     Ok(Redirect::to("/settings"))
 }
 
-async fn confirm_sign_out(ExtractState(state): ExtractState<State>) -> Html {
-    page(
-        "ChatGPT",
-        html! {
-            h2 { "Sign out of ChatGPT" }
-            p { "Ducktory ends its session with OpenAI and forgets the account." }
-            form action="signed-out" {
-                input type="hidden" name="state" value=(state.sign_out_state.secret());
-                button { "Sign out" }
-            }
-        },
-    )
-}
-
-#[derive(Deserialize)]
-struct SignOut {
-    state: String,
-}
-
 async fn sign_out(
     ExtractState(state): ExtractState<State>,
-    Query(query): Query<SignOut>,
+    Path(secret): Path<String>,
 ) -> HttpResult<Response> {
-    if query.state != *state.sign_out_state.secret() {
+    if secret != *state.sign_out_state.secret() {
         return Err(Failure::forbidden());
     }
     if session::sign_out(&state, &*state.matara()?).await? {
