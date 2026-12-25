@@ -4,6 +4,11 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ## [Unreleased]
 
+### Changed
+
+- The pages that Extensions serve themselves look like the Settings page and say Ducktory. (#4)
+- **Sign out** on the ChatGPT card signs out at once and returns to the Settings page. (#4)
+
 ### Added
 
 - The ChatGPT Extension, `ai.ducktory.chatgpt`: an Owner signs the installation in to their ChatGPT account from the Settings page. The image runs it with the command `ducktory-chatgpt`. (#2)

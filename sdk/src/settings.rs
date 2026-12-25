@@ -31,7 +31,7 @@ pub fn base_url(headers: &HeaderMap) -> HttpResult<&str> {
     headers
         .get("matara-base-url")
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| Failure::bad("Open this page from Matara."))
+        .ok_or_else(|| Failure::bad("Open this page from Ducktory."))
 }
 
 pub fn page(extension: &str, content: Html) -> Html {
@@ -41,13 +41,13 @@ pub fn page(extension: &str, content: Html) -> Html {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (extension) " Extension · Matara" }
+                title { (extension) " Extension · Ducktory" }
                 style { (Html::from_already_escaped_const(include_str!("page.css"))) }
             }
             body {
                 main {
                     header {
-                        p.product { "Matara Extensions" }
+                        p.product { "Ducktory Extensions" }
                         h1 { (extension) }
                     }
                     section { (content) }
