@@ -1,13 +1,12 @@
 use axum::{
     Router,
-    extract::{Query, State as ExtractState},
+    extract::{Path, State as ExtractState},
     middleware,
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 use ducktory_extension_sdk::{Failure, HttpResult, card, owners_only, page};
-use maud::{Html, html};
-use serde::Deserialize;
+use maud::html;
 
 use crate::{State, session};
 
@@ -18,8 +17,7 @@ pub(crate) fn routes() -> Router<State> {
         .route("/settings", get(settings))
         .route("/connect", get(connect))
         .route("/code", get(code))
-        .route("/sign-out", get(confirm_sign_out))
-        .route("/signed-out", get(sign_out))
+        .route("/sign-out/{state}", get(sign_out))
         .route_layer(middleware::from_fn(owners_only))
 }
 
@@ -27,6 +25,8 @@ async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl I
     let matara = state.matara()?;
     let session = session::current(&state, &matara).await?;
     let account = session::account(&matara).await?;
+    // The link carries a secret, so that no other site can sign the owner out by linking here.
+    let sign_out = format!("/sign-out/{}", state.sign_out_state.secret());
     let fragment = html! {
         stack {
             @if session.is_some() {
@@ -37,7 +37,7 @@ async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl I
                         }))
                     }
                 }
-                button-link href="/sign-out" { "Sign out" }
+                button-link href=(sign_out) { "Sign out" }
             } @else {
                 @if account.is_some() {
                     text { "The Grok session has ended. Sign in again." }
@@ -46,7 +46,7 @@ async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl I
                 }
                 button-link href="/connect" { "Sign in with Grok" }
                 @if account.is_some() {
-                    button-link href="/sign-out" { "Sign out" }
+                    button-link href=(sign_out) { "Sign out" }
                 }
             }
         }
@@ -70,10 +70,8 @@ async fn code(ExtractState(state): ExtractState<State>) -> Response {
         return page(
             "Grok",
             html! {
-                h2 { "Not signed in" }
                 p { (failure) }
-                p { a href="connect" { "Try again" } }
-                p { a href="/settings" { "Back to Settings" } }
+                a.button href="connect" { "Try again" }
             },
         )
         .into_response();
@@ -81,41 +79,20 @@ async fn code(ExtractState(state): ExtractState<State>) -> Response {
     let page = page(
         "Grok",
         html! {
-            h2 { "Approve the sign-in at xAI" }
-            p { "Your code is " strong { (attempt.code) } "." }
             p {
-                a href=(attempt.address) target="_blank" rel="noreferrer" { "Open xAI" }
-                " and check that it shows the same code. Then come back: this page goes to Settings when you are signed in."
+                a.button href=(attempt.address) target="_blank" rel="noreferrer" { "Continue at xAI" }
             }
+            small { "Code: " (attempt.code) }
         },
     );
     ([("refresh", SECONDS_BETWEEN_LOOKS)], page).into_response()
 }
 
-async fn confirm_sign_out(ExtractState(state): ExtractState<State>) -> Html {
-    page(
-        "Grok",
-        html! {
-            h2 { "Sign out of Grok" }
-            p { "Ducktory ends its session with xAI and forgets the account." }
-            form action="signed-out" {
-                input type="hidden" name="state" value=(state.sign_out_state.secret());
-                button { "Sign out" }
-            }
-        },
-    )
-}
-
-#[derive(Deserialize)]
-struct SignOut {
-    state: String,
-}
-
 async fn sign_out(
     ExtractState(state): ExtractState<State>,
-    Query(query): Query<SignOut>,
+    Path(secret): Path<String>,
 ) -> HttpResult<Response> {
-    if query.state != *state.sign_out_state.secret() {
+    if secret != *state.sign_out_state.secret() {
         return Err(Failure::forbidden());
     }
     if session::sign_out(&state, &*state.matara()?).await? {

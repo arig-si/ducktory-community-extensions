@@ -293,8 +293,7 @@ impl Extension {
 
     async fn sign_out(&self) -> Response {
         let state = self.state.sign_out_state.secret();
-        self.get(&format!("/signed-out?state={state}"), "owner")
-            .await
+        self.get(&format!("/sign-out/{state}"), "owner").await
     }
 
     fn stored(&self, key: &str) -> Option<Value> {
@@ -361,7 +360,7 @@ impl Kept {
 #[tokio::test]
 async fn only_matara_and_owners_reach_the_routes() {
     let extension = Extension::connected_to_matara().await;
-    for path in ["/settings", "/connect", "/code", "/sign-out", "/signed-out"] {
+    for path in ["/settings", "/connect", "/code", "/sign-out/secret"] {
         assert_eq!(extension.get(path, "admin").await.status(), 403);
         let without_key = reqwest::get(format!("http://{}{path}", extension.address));
         assert_eq!(without_key.await.unwrap().status(), 401);
@@ -386,7 +385,7 @@ async fn an_owner_signs_in() {
     let waiting = extension.get("/code", "owner").await;
     assert_eq!(waiting.headers()["refresh"], "3");
     let page = waiting.text().await.unwrap();
-    assert!(page.contains("<strong>ABCD-1234</strong>"), "{page}");
+    assert!(page.contains("<small>Code: ABCD-1234</small>"), "{page}");
     assert!(
         page.contains("href=\"https://xai.test/device?user_code=ABCD-1234\""),
         "{page}"
@@ -415,8 +414,11 @@ async fn an_owner_signs_in() {
     assert_eq!(session["value"]["refresh_token"], "refresh-1");
     assert_eq!(
         extension.text("/settings").await,
-        "<stack><facts><fact label=\"Grok subscription\">ada@example.com</fact></facts>\
-         <button-link href=\"/sign-out\">Sign out</button-link></stack>"
+        format!(
+            "<stack><facts><fact label=\"Grok subscription\">ada@example.com</fact></facts>\
+             <button-link href=\"/sign-out/{}\">Sign out</button-link></stack>",
+            extension.state.sign_out_state.secret()
+        )
     );
 }
 
@@ -503,9 +505,7 @@ async fn an_ended_session_asks_to_sign_in_again() {
 async fn an_owner_signs_out() {
     let extension = Extension::connected_to_matara().await;
     extension.sign_in().await;
-    let page = extension.text("/sign-out").await;
-    assert!(page.contains(extension.state.sign_out_state.secret()));
-    let forged = extension.get("/signed-out?state=forged", "owner").await;
+    let forged = extension.get("/sign-out/forged", "owner").await;
     assert_eq!(forged.status(), 403);
     assert!(extension.stored("session").is_some());
 
