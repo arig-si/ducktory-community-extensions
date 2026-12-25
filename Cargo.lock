@@ -542,6 +542,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ducktory-elevenlabs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "ducktory-extension-sdk",
+ "futures-util",
+ "maud",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "ducktory-extension-sdk"
 version = "0.1.0"
 dependencies = [
