@@ -121,6 +121,7 @@ pub trait Extension: Send + Sync + 'static {
     }
 
     /// Generates, puts the files in the Workbench, as with [`Matara::write_file`], and answers.
+    /// Called only with input that fits the `input_schema` of [`Extension::get_media_model`].
     fn generate_media(
         self: Arc<Self>,
         matara: Arc<Matara>,
@@ -500,7 +501,12 @@ async fn get_model<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params:
 }
 
 async fn generate<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
-    let request = read("media/generate", params)?;
+    let request: MediaRequest = read("media/generate", params)?;
+    let model = extension
+        .clone()
+        .get_media_model(matara.clone(), request.model.clone())
+        .await?;
+    model.check(&request.input)?;
     Ok(json!(extension.generate_media(matara, request).await?))
 }
 
@@ -559,7 +565,15 @@ mod tests {
             name: String,
         ) -> Result<MediaModelDetails, RpcError> {
             Ok(MediaModelDetails {
-                input_schema: json!({"type": "object", "title": name}),
+                input_schema: json!({
+                    "type": "object",
+                    "title": name,
+                    "additionalProperties": false,
+                    "properties": {
+                        "seed": {"type": "integer"},
+                        "shots": {"items": {"properties": {"size": {"enum": ["1K", "2K"]}}}},
+                    },
+                }),
                 returns: "One PNG.".into(),
             })
         }
@@ -652,10 +666,8 @@ mod tests {
     #[tokio::test]
     async fn a_media_model_says_what_it_takes_and_returns() {
         let (_socket, answer) = asked("mediaModel/get", json!({"model": "painter-1"})).await;
-        assert_eq!(
-            answer["result"],
-            json!({"inputSchema": {"type": "object", "title": "painter-1"}, "returns": "One PNG."})
-        );
+        assert_eq!(answer["result"]["inputSchema"]["title"], json!("painter-1"));
+        assert_eq!(answer["result"]["returns"], "One PNG.");
     }
 
     #[tokio::test]
@@ -676,6 +688,21 @@ mod tests {
                 "data": {"seed": 7},
             })
         );
+    }
+
+    #[tokio::test]
+    async fn input_that_does_not_fit_the_schema_is_refused_by_field() {
+        let input = json!({"sed": 7, "seed": "x", "shots": [{"size": "8K"}]});
+        let params = json!({
+            "workbenchId": "wb_1", "model": "painter-1", "input": input, "folder": "media/a",
+        });
+        let (_socket, answer) = asked("media/generate", params).await;
+        assert_eq!(answer["error"]["code"], INVALID_PARAMS);
+        let message = answer["error"]["message"].as_str().unwrap();
+        println!("{message}");
+        assert!(message.contains("'sed' was unexpected"));
+        assert!(message.contains("input/seed: value is not of type \"integer\""));
+        assert!(message.contains("input/shots/0/size: value is not one of \"1K\" or \"2K\""));
     }
 
     #[tokio::test]

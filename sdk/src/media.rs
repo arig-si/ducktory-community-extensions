@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::RpcError;
+
 /// What a media model makes.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,6 +29,25 @@ pub struct MediaModelDetails {
     pub input_schema: Value,
     /// What the model gives back.
     pub returns: String,
+}
+
+impl MediaModelDetails {
+    pub(crate) fn check(&self, input: &Value) -> Result<(), RpcError> {
+        let validator = jsonschema::validator_for(&self.input_schema).map_err(|error| {
+            RpcError::internal(format!("The model's input schema is not usable: {error}"))
+        })?;
+        let errors: Vec<_> = validator
+            .iter_errors(input)
+            .map(|error| format!("input{}: {}", error.instance_path(), error.masked()))
+            .collect();
+        if errors.is_empty() {
+            return Ok(());
+        }
+        Err(RpcError::invalid_params(format!(
+            "The input does not fit the model. {}",
+            errors.join("; ")
+        )))
+    }
 }
 
 /// The params of `media/generate`.
