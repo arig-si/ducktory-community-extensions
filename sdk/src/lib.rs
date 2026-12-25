@@ -9,6 +9,7 @@ pub use connection::{
 };
 pub use failure::{Failure, HttpResult};
 pub use media::{
-    GeneratedMedia, MediaFile, MediaKind, MediaModel, MediaModelDetails, MediaRequest,
+    GeneratedMedia, MediaFile, MediaKind, MediaModel, MediaModelDetails, MediaModelPage,
+    MediaModelSearch, MediaRequest,
 };
 pub use settings::{base_url, card, owners_only, page};
