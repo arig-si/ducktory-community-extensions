@@ -31,7 +31,7 @@ use tokio::{
     task::JoinSet,
 };
 
-use crate::image::{GeneratedImage, ImageRequest, Model};
+use crate::media::{GeneratedMedia, MediaKind, MediaModel, MediaModelDetails, MediaRequest};
 
 const PROTOCOL_VERSION: i64 = 1;
 const MAX_MESSAGE_BYTES: usize = 8_000_000;
@@ -69,6 +69,13 @@ impl RpcError {
         }
     }
 
+    fn method_not_found() -> Self {
+        Self {
+            code: METHOD_NOT_FOUND,
+            message: "Method not found".into(),
+        }
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self {
             code: INTERNAL_ERROR,
@@ -82,12 +89,9 @@ pub type Reply = Result<Value, RpcError>;
 pub trait Extension: Send + Sync + 'static {
     fn connection(&self) -> &Connection;
 
-    /// The `initialize` result without `protocolVersion` and `models`.
+    /// The `initialize` result without `protocolVersion`. An Extension that offers media models
+    /// says `"mediaModels": true` and implements the three functions for them below.
     fn initialize(&self) -> Value;
-
-    fn models(&self) -> Vec<Model> {
-        Vec::new()
-    }
 
     fn prepare(
         self: Arc<Self>,
@@ -105,27 +109,37 @@ pub trait Extension: Send + Sync + 'static {
         params: Value,
     ) -> impl Future<Output = Reply> + Send {
         let _ = (matara, params);
-        async {
-            Err(RpcError {
-                code: METHOD_NOT_FOUND,
-                message: "Method not found".into(),
-            })
-        }
+        async { Err(RpcError::method_not_found()) }
     }
 
-    /// Makes the image, puts it in the Workbench with [`Matara::write_file`] and answers.
-    fn generate_image(
+    /// The media models of that kind, or all of them, the best first.
+    fn list_media_models(
         self: Arc<Self>,
         matara: Arc<Matara>,
-        request: ImageRequest,
-    ) -> impl Future<Output = Result<GeneratedImage, RpcError>> + Send {
+        kind: Option<MediaKind>,
+    ) -> impl Future<Output = Result<Vec<MediaModel>, RpcError>> + Send {
+        let _ = (matara, kind);
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    fn get_media_model(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        name: String,
+    ) -> impl Future<Output = Result<MediaModelDetails, RpcError>> + Send {
+        let _ = (matara, name);
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    /// Generates, puts the files in the Workbench, as with [`Matara::write_file`], and answers.
+    /// Called only with input that fits the `input_schema` of [`Extension::get_media_model`].
+    fn generate_media(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        request: MediaRequest,
+    ) -> impl Future<Output = Result<GeneratedMedia, RpcError>> + Send {
         let _ = (matara, request);
-        async {
-            Err(RpcError {
-                code: METHOD_NOT_FOUND,
-                message: "Method not found".into(),
-            })
-        }
+        async { Err(RpcError::method_not_found()) }
     }
 
     fn timer_fired(
@@ -443,10 +457,6 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                             .expect("connection with Matara") = Arc::downgrade(&matara);
                         let mut answer = extension.initialize();
                         answer["protocolVersion"] = json!(PROTOCOL_VERSION);
-                        let models = extension.models();
-                        if !models.is_empty() {
-                            answer["models"] = json!(models);
-                        }
                         matara.respond(&id, Ok(answer));
                         tracing::info!("Matara connected");
                     }
@@ -463,7 +473,8 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                 }
             }
             "initialize" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
-            "workbench/prepare" | "inference/get" | "timer/fired" | "image/generate"
+            "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
+            | "mediaModel/get" | "media/generate"
                 if initialized =>
             {
                 let (extension, matara) = (extension.clone(), matara.clone());
@@ -471,13 +482,16 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                     let reply = match method.as_str() {
                         "timer/fired" => extension.timer_fired(matara.clone(), params).await,
                         "inference/get" => extension.get_inference(matara.clone(), params).await,
-                        "image/generate" => image(extension, matara.clone(), params).await,
+                        "mediaModel/list" => list(extension, matara.clone(), params).await,
+                        "mediaModel/get" => get_model(extension, matara.clone(), params).await,
+                        "media/generate" => generate(extension, matara.clone(), params).await,
                         _ => extension.prepare(matara.clone(), params).await,
                     };
                     matara.respond(&id, reply);
                 });
             }
-            "workbench/prepare" | "inference/get" | "timer/fired" | "image/generate" => {
+            "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
+            | "mediaModel/get" | "media/generate" => {
                 matara.refuse(&id, INVALID_REQUEST, "Invalid Request")
             }
             _ => matara.refuse(&id, METHOD_NOT_FOUND, "Method not found"),
@@ -490,10 +504,40 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
     tracing::info!("Matara disconnected");
 }
 
-async fn image<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
-    let request = serde_json::from_value(params)
-        .map_err(|_| RpcError::invalid_params("Matara sent an unreadable image/generate."))?;
-    Ok(json!(extension.generate_image(matara, request).await?))
+#[derive(Deserialize)]
+struct ListMediaModels {
+    kind: Option<MediaKind>,
+}
+
+#[derive(Deserialize)]
+struct GetMediaModel {
+    model: String,
+}
+
+async fn list<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
+    let ListMediaModels { kind } = read("mediaModel/list", params)?;
+    let models = extension.list_media_models(matara, kind).await?;
+    Ok(json!({"models": models}))
+}
+
+async fn get_model<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
+    let GetMediaModel { model } = read("mediaModel/get", params)?;
+    Ok(json!(extension.get_media_model(matara, model).await?))
+}
+
+async fn generate<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
+    let request: MediaRequest = read("media/generate", params)?;
+    let model = extension
+        .clone()
+        .get_media_model(matara.clone(), request.model.clone())
+        .await?;
+    model.check(&request.input)?;
+    Ok(json!(extension.generate_media(matara, request).await?))
+}
+
+fn read<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params)
+        .map_err(|_| RpcError::invalid_params(format!("Matara sent an unreadable {method}.")))
 }
 
 #[cfg(test)]
@@ -504,8 +548,10 @@ mod tests {
         tungstenite::{Message as Frame, client::IntoClientRequest},
     };
 
+    use serde_json::Map;
+
     use super::*;
-    use crate::image::{Output, Parameters};
+    use crate::media::MediaFile;
 
     struct Painter(Connection);
 
@@ -515,33 +561,63 @@ mod tests {
         }
 
         fn initialize(&self) -> Value {
-            json!({"hooks": []})
+            json!({"hooks": [], "mediaModels": true})
         }
 
-        fn models(&self) -> Vec<Model> {
-            vec![Model {
-                name: "painter-1".into(),
-                output: Output::Image,
-                parameters: Parameters {
-                    aspect_ratio: vec!["1:1".into(), "16:9".into()],
-                    ..Default::default()
-                },
-            }]
+        async fn list_media_models(
+            self: Arc<Self>,
+            _matara: Arc<Matara>,
+            kind: Option<MediaKind>,
+        ) -> Result<Vec<MediaModel>, RpcError> {
+            let models = [
+                ("painter-1", MediaKind::Image),
+                ("film-1", MediaKind::Video),
+            ];
+            Ok(models
+                .into_iter()
+                .filter(|(_, makes)| kind.is_none_or(|kind| kind == *makes))
+                .map(|(name, kind)| MediaModel {
+                    name: name.into(),
+                    kind,
+                    description: "For tests.".into(),
+                })
+                .collect())
         }
 
-        async fn generate_image(
+        async fn get_media_model(
+            self: Arc<Self>,
+            _matara: Arc<Matara>,
+            name: String,
+        ) -> Result<MediaModelDetails, RpcError> {
+            Ok(MediaModelDetails {
+                input_schema: json!({
+                    "type": "object",
+                    "title": name,
+                    "additionalProperties": false,
+                    "properties": {
+                        "seed": {"type": "integer"},
+                        "shots": {"items": {"properties": {"size": {"enum": ["1K", "2K"]}}}},
+                    },
+                }),
+                returns: "One PNG.".into(),
+            })
+        }
+
+        async fn generate_media(
             self: Arc<Self>,
             matara: Arc<Matara>,
-            request: ImageRequest,
-        ) -> Result<GeneratedImage, RpcError> {
-            let path = format!("{}.png", request.path);
+            request: MediaRequest,
+        ) -> Result<GeneratedMedia, RpcError> {
+            let path = format!("{}/cat.png", request.folder);
             matara
                 .write_file(&request.workbench_id, &path, "https://files.example/cat")
                 .await?;
-            Ok(GeneratedImage {
-                path,
-                media_type: "image/png".into(),
-                warnings: vec!["resolution".into()],
+            Ok(GeneratedMedia {
+                files: vec![MediaFile {
+                    path,
+                    media_type: "image/png".into(),
+                }],
+                data: Map::from_iter([("seed".into(), request.input["seed"].clone())]),
             })
         }
 
@@ -563,7 +639,7 @@ mod tests {
         }
     }
 
-    async fn connected() -> (Socket, Value) {
+    async fn connected() -> Socket {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let painter = Arc::new(Painter(Connection::new("key".into())));
@@ -581,55 +657,82 @@ mod tests {
         socket
             .send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}))
             .await;
-        let announcement = socket.receive().await["result"].take();
-        (socket, announcement)
-    }
-
-    async fn asked_for_an_image() -> (Socket, Value) {
-        let (mut socket, _) = connected().await;
+        socket.receive().await;
         socket
-            .send(
-                json!({"jsonrpc": "2.0", "id": 2, "method": "image/generate", "params": {
-                    "workbenchId": "wb_1", "model": "painter-1", "prompt": "A cat",
-                    "resolution": "2K", "path": "images/cat",
-                }}),
-            )
+    }
+
+    async fn asked(method: &str, params: Value) -> (Socket, Value) {
+        let mut socket = connected().await;
+        socket
+            .send(json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params}))
             .await;
-        let file_write = socket.receive().await;
-        (socket, file_write)
+        let message = socket.receive().await;
+        (socket, message)
+    }
+
+    async fn asked_to_generate() -> (Socket, Value) {
+        let params = json!({
+            "workbenchId": "wb_1", "model": "painter-1", "input": {"seed": 7}, "folder": "media/a",
+        });
+        asked("media/generate", params).await
     }
 
     #[tokio::test]
-    async fn an_extension_declares_its_models() {
-        let (_socket, announcement) = connected().await;
+    async fn the_media_models_of_a_kind_are_listed() {
+        let (_socket, answer) = asked("mediaModel/list", json!({"kind": "video"})).await;
         assert_eq!(
-            announcement["models"],
-            json!([{"name": "painter-1", "output": "image", "parameters": {"aspectRatio": ["1:1", "16:9"]}}])
+            answer["result"],
+            json!({"models": [{"name": "film-1", "kind": "video", "description": "For tests."}]})
         );
+        let (_socket, answer) = asked("mediaModel/list", json!({})).await;
+        assert_eq!(answer["result"]["models"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]
-    async fn an_image_is_answered_once_its_file_is_written() {
-        let (mut socket, file_write) = asked_for_an_image().await;
+    async fn a_media_model_says_what_it_takes_and_returns() {
+        let (_socket, answer) = asked("mediaModel/get", json!({"model": "painter-1"})).await;
+        assert_eq!(answer["result"]["inputSchema"]["title"], json!("painter-1"));
+        assert_eq!(answer["result"]["returns"], "One PNG.");
+    }
+
+    #[tokio::test]
+    async fn generated_media_is_answered_once_its_file_is_written() {
+        let (mut socket, file_write) = asked_to_generate().await;
         assert_eq!(file_write["method"], "file/write");
         assert_eq!(
             file_write["params"],
-            json!({"workbenchId": "wb_1", "path": "images/cat.png", "from": "https://files.example/cat"})
+            json!({"workbenchId": "wb_1", "path": "media/a/cat.png", "from": "https://files.example/cat"})
         );
         socket
             .send(json!({"jsonrpc": "2.0", "id": file_write["id"], "result": {}}))
             .await;
         assert_eq!(
-            socket.receive().await,
-            json!({"jsonrpc": "2.0", "id": 2, "result": {
-                "path": "images/cat.png", "mediaType": "image/png", "warnings": ["resolution"],
-            }})
+            socket.receive().await["result"],
+            json!({
+                "files": [{"path": "media/a/cat.png", "mediaType": "image/png"}],
+                "data": {"seed": 7},
+            })
         );
     }
 
     #[tokio::test]
+    async fn input_that_does_not_fit_the_schema_is_refused_by_field() {
+        let input = json!({"sed": 7, "seed": "x", "shots": [{"size": "8K"}]});
+        let params = json!({
+            "workbenchId": "wb_1", "model": "painter-1", "input": input, "folder": "media/a",
+        });
+        let (_socket, answer) = asked("media/generate", params).await;
+        assert_eq!(answer["error"]["code"], INVALID_PARAMS);
+        let message = answer["error"]["message"].as_str().unwrap();
+        println!("{message}");
+        assert!(message.contains("'sed' was unexpected"));
+        assert!(message.contains("input/seed: value is not of type \"integer\""));
+        assert!(message.contains("input/shots/0/size: value is not one of \"1K\" or \"2K\""));
+    }
+
+    #[tokio::test]
     async fn a_failed_transfer_answers_with_its_reason() {
-        let (mut socket, file_write) = asked_for_an_image().await;
+        let (mut socket, file_write) = asked_to_generate().await;
         socket
             .send(json!({"jsonrpc": "2.0", "id": file_write["id"], "error": {
                 "code": -32008, "message": "Transfer failed", "data": "the server answered 403",

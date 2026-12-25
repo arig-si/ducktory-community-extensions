@@ -1,5 +1,6 @@
 mod grok;
-mod image;
+mod media;
+mod models;
 mod session;
 mod settings;
 
@@ -7,8 +8,8 @@ use std::{env, sync::Arc};
 
 use anyhow::Result;
 use ducktory_extension_sdk::{
-    Connection, Extension, Failure, GeneratedImage, HttpResult, ImageRequest, Matara, Model, Reply,
-    RpcError, router,
+    Connection, Extension, Failure, GeneratedMedia, HttpResult, Matara, MediaKind, MediaModel,
+    MediaModelDetails, MediaRequest, Reply, RpcError, router,
 };
 use openidconnect::CsrfToken;
 use serde_json::{Value, json};
@@ -52,21 +53,34 @@ impl Extension for Service {
     fn initialize(&self) -> Value {
         json!({
             "hooks": [],
+            "mediaModels": true,
             "title": "Grok",
             "ui": {"settings": "/settings"},
         })
     }
 
-    fn models(&self) -> Vec<Model> {
-        image::models()
+    async fn list_media_models(
+        self: Arc<Self>,
+        _matara: Arc<Matara>,
+        kind: Option<MediaKind>,
+    ) -> Result<Vec<MediaModel>, RpcError> {
+        Ok(models::list(kind))
     }
 
-    async fn generate_image(
+    async fn get_media_model(
+        self: Arc<Self>,
+        _matara: Arc<Matara>,
+        name: String,
+    ) -> Result<MediaModelDetails, RpcError> {
+        Ok(media::model(&name)?.details())
+    }
+
+    async fn generate_media(
         self: Arc<Self>,
         matara: Arc<Matara>,
-        request: ImageRequest,
-    ) -> Result<GeneratedImage, RpcError> {
-        image::generate(&self, &matara, request).await
+        request: MediaRequest,
+    ) -> Result<GeneratedMedia, RpcError> {
+        media::generate(&self, &matara, request).await
     }
 
     async fn timer_fired(self: Arc<Self>, matara: Arc<Matara>, _params: Value) -> Reply {
@@ -78,7 +92,7 @@ impl Extension for Service {
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
-    let grok = Grok::new(grok::ISSUER, grok::API)?;
+    let grok = Grok::new(grok::ISSUER, grok::API, grok::POLL_EVERY)?;
     let state = Service::new(env::var("MATARA_EXTENSION_KEY")?, grok);
 
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
