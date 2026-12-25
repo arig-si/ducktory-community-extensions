@@ -1,36 +1,27 @@
 :root {
-  color-scheme: light dark;
-  font: 1rem/1.55 system-ui, sans-serif;
-  --canvas: #f4f6fa;
-  --paper: #fff;
-  --ink: #17243a;
-  --muted: #46566f;
-  --line: #c9d3e1;
-  --accent: #234ab6;
-  --accent-text: #fff;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --canvas: #101622;
-    --paper: #192336;
-    --ink: #e7eefc;
-    --muted: #b7c6e0;
-    --line: #536282;
-    --accent: #aec3ff;
-    --accent-text: #14254c;
-  }
+  color-scheme: light;
+  font: .9375rem/1.5 "Outfit Variable", Outfit, system-ui, sans-serif;
+  --background: #fcfbf8;
+  --card: #f8f5ee;
+  --ink: #111;
+  --muted: #5f5a51;
+  --border: #efeae0;
+  --input: #8a8478;
+  --hover: #efeae0;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--canvas); color: var(--ink); }
-main { width: min(100% - 2rem, 42rem); margin: clamp(2rem, 8vw, 5rem) auto; }
-header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+body { margin: 0; background: var(--background); color: var(--ink); }
+main { width: min(100% - 2rem, 42rem); margin: 2rem auto; }
 p { margin: 0 0 1rem; }
-.product { color: var(--muted); margin-bottom: .25rem; font-weight: 600; }
-h1, h2 { margin: 0; line-height: 1.2; }
-h1 { font-size: clamp(2.5rem, 7vw, 3.75rem); letter-spacing: -.04em; }
-h2 { margin-bottom: .75rem; font-size: 1.35rem; }
-section { margin-top: 1.5rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--paper); }
+.product { color: var(--muted); margin-bottom: .25rem; }
+h1, h2 { margin: 0; line-height: 1.25; }
+h1 { font-size: 2.25rem; font-weight: 800; }
+h2 { margin-bottom: .75rem; font-size: 1.125rem; font-weight: 700; }
+section { margin-top: 1.5rem; padding: 1.5rem; border: 2px solid var(--border); border-radius: 24px; background: var(--card); }
+section > :last-child { margin-bottom: 0; }
+a { color: inherit; }
 label { display: block; margin-bottom: .25rem; font-weight: 600; }
-input { display: block; width: min(100%, 23rem); padding: .55rem .75rem; margin-bottom: 1rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--paper); color: var(--ink); font: inherit; }
-button { padding: .55rem .85rem; border: 1px solid transparent; border-radius: .35rem; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+input { display: block; width: min(100%, 23rem); height: 2.5rem; padding: 0 .75rem; margin-bottom: 1rem; border: 2px solid var(--input); border-radius: 12px; background: #fff; color: var(--ink); font: inherit; }
+button { height: 2.5rem; padding: 0 1rem; border: 2px solid var(--ink); border-radius: 12px; background: transparent; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
+button:hover { background: var(--hover); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
