@@ -1,4 +1,5 @@
 mod grok;
+mod inference;
 mod media;
 mod models;
 mod session;
@@ -7,6 +8,7 @@ mod settings;
 use std::{env, sync::Arc};
 
 use anyhow::Result;
+use axum::Router;
 use ducktory_extension_sdk::{
     Connection, Extension, Failure, GeneratedMedia, HttpResult, Matara, MediaKind, MediaModel,
     MediaModelDetails, MediaRequest, Reply, RpcError, router,
@@ -25,6 +27,7 @@ struct Service {
     /// Held while the stored session changes: each refresh token works once.
     session: Mutex<()>,
     sign_out_state: CsrfToken,
+    inference_secret: Vec<u8>,
 }
 
 type State = Arc<Service>;
@@ -33,6 +36,7 @@ impl Service {
     fn new(extension_key: String, grok: Grok) -> Self {
         Self {
             grok,
+            inference_secret: extension_key.clone().into_bytes(),
             connection: Connection::new(extension_key),
             attempt: Mutex::default(),
             session: Mutex::default(),
@@ -56,7 +60,12 @@ impl Extension for Service {
             "mediaModels": true,
             "title": "Grok",
             "ui": {"settings": "/settings"},
+            "routes": [{"path": "/v1/responses", "public": true}],
         })
+    }
+
+    async fn get_inference(self: Arc<Self>, matara: Arc<Matara>, params: Value) -> Reply {
+        inference::get(&self, &matara, params).await
     }
 
     async fn list_media_models(
@@ -89,6 +98,10 @@ impl Extension for Service {
     }
 }
 
+fn routes() -> Router<State> {
+    settings::routes().merge(inference::routes())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
@@ -97,7 +110,7 @@ async fn main() -> Result<()> {
 
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
     tracing::info!("Grok Extension listening on port 8080");
-    axum::serve(listener, router(Arc::new(state), settings::routes())).await?;
+    axum::serve(listener, router(Arc::new(state), routes())).await?;
     Ok(())
 }
 
