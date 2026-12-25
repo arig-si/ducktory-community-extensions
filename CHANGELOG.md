@@ -11,7 +11,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Added
 
-- The Scenario Extension, `ai.ducktory.scenario`: agents generate with Scenario's models, and with the models and workflows of the account whose API key an Owner adds on the Settings page. The image runs it with the command `ducktory-scenario`. (#PR)
+- The Scenario Extension, `ai.ducktory.scenario`: agents generate with Scenario's models, and with the models and workflows of the account whose API key an Owner adds on the Settings page. The image runs it with the command `ducktory-scenario`. (#14)
 - Agents can use the models of the ChatGPT plan: a Station's Ducktory Harness names `inference: ai.ducktory.chatgpt`. (#8)
 - An Extension built on the SDK can give agents their model with `get_inference`. (#8)
 - The Grok Extension, `ai.ducktory.grok`: an Owner signs the installation in with their Grok subscription from the Settings page, and agents generate and edit images and videos with xAI's models on it, each with its full input. The image runs it with the command `ducktory-grok`. (#5, #9)
