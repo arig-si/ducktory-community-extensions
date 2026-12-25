@@ -34,6 +34,7 @@ const SCOPES: [&str; 5] = [
 const USER_AGENT: &str = concat!("ducktory-grok/", env!("CARGO_PKG_VERSION"));
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 pub(crate) const POLL_EVERY: Duration = Duration::from_secs(5);
 /// Leaves time to put the video in the Workbench before Matara stops waiting, at 10 minutes.
 const VIDEO_TIMEOUT: Duration = Duration::from_secs(8 * 60);
@@ -218,8 +219,17 @@ impl Grok {
 
     /// The chat models of the subscription, the newest first.
     pub async fn chat_models(&self, session: &Session) -> Result<Vec<ChatModel>, RpcError> {
-        let request = self.http.get(format!("{}/models", self.api));
-        let catalog: Catalog = serde_json::from_value(answer(request, session).await?)
+        let ask = || send(self.http.get(format!("{}/models", self.api)), session);
+        let mut answer = ask().await?;
+        // xAI answers 503 now and then, and a refusal here stops a Work Item until someone acts.
+        for _ in 0..2 {
+            if !answer.status().is_server_error() {
+                break;
+            }
+            tokio::time::sleep(ASK_AGAIN_AFTER).await;
+            answer = ask().await?;
+        }
+        let catalog: Catalog = serde_json::from_value(read(answer).await?)
             .map_err(|_| RpcError::internal("xAI's list of models could not be read."))?;
         let mut models: Vec<ChatModel> = catalog
             .data
@@ -330,15 +340,21 @@ impl Grok {
 }
 
 async fn answer(request: reqwest::RequestBuilder, session: &Session) -> Result<Value, RpcError> {
+    read(send(request, session).await?).await
+}
+
+async fn send(
+    request: reqwest::RequestBuilder,
+    session: &Session,
+) -> Result<reqwest::Response, RpcError> {
     let request = request.bearer_auth(&session.access_token);
-    let answer = request.send().await.map_err(|error| {
+    request.send().await.map_err(|error| {
         RpcError::internal(if error.is_timeout() {
             "xAI did not answer in time."
         } else {
             "xAI could not be reached."
         })
-    })?;
-    read(answer).await
+    })
 }
 
 async fn read(answer: reqwest::Response) -> Result<Value, RpcError> {
