@@ -1,6 +1,6 @@
 use axum::{
     Router,
-    extract::{Query, State as ExtractState},
+    extract::{Query, RawQuery, State as ExtractState},
     http::HeaderMap,
     middleware,
     response::{IntoResponse, Redirect, Response},
@@ -23,6 +23,7 @@ pub(crate) fn routes() -> Router<State> {
         .route("/sign-out", get(confirm_sign_out))
         .route("/signed-out", get(sign_out))
         .route_layer(middleware::from_fn(owners_only))
+        .route("/return", get(come_back))
 }
 
 async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl IntoResponse> {
@@ -72,10 +73,10 @@ async fn connect(
     Ok(Redirect::to(url.as_str()))
 }
 
-/// OpenAI sends a browser back to `127.0.0.1` only, from where Matara moves it to its own address.
+/// OpenAI sends a browser back to `127.0.0.1` only, where the owner is not signed in to Matara.
 fn redirect_address(base: &str) -> HttpResult<RedirectUrl> {
     let mut address = Url::parse(base)
-        .and_then(|base| base.join("callback"))
+        .and_then(|base| base.join("return"))
         .map_err(|_| Failure::internal())?;
     if !matches!(address.host_str(), Some("localhost" | "127.0.0.1")) {
         return Err(Failure::conflict(
@@ -86,6 +87,13 @@ fn redirect_address(base: &str) -> HttpResult<RedirectUrl> {
         .set_host(Some("127.0.0.1"))
         .map_err(|_| Failure::internal())?;
     Ok(RedirectUrl::from_url(address))
+}
+
+/// Moves the browser on to the address where the owner is signed in.
+async fn come_back(headers: HeaderMap, RawQuery(query): RawQuery) -> HttpResult<Redirect> {
+    let base = base_url(&headers)?;
+    let query = query.unwrap_or_default();
+    Ok(Redirect::to(&format!("{base}callback?{query}")))
 }
 
 #[derive(Deserialize)]

@@ -33,7 +33,7 @@ use tokio_tungstenite::{
 use crate::{Service, State, chatgpt::ChatGpt, settings};
 
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
-const CALLBACK: &str = "http://127.0.0.1:4100/ext/chatgpt/callback";
+const RETURN: &str = "http://127.0.0.1:4100/ext/chatgpt/return";
 const CARD_TEXT: &str = "<text tone=\"muted\">This sign-in is OpenAI's offer for open-source, locally hosted apps and eligible Plus and Pro accounts. The account is for this installation's one owner and must not be shared with other people.</text>";
 
 static SIGNING_KEY: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(|| {
@@ -340,7 +340,7 @@ async fn an_owner_signs_in() {
     assert_eq!(json!(query["ext_agent_host_id"]), host_id);
     assert_eq!(query["client_id"], "dynamic_agent_client");
     assert_eq!(query["agent_name_hint"], "Ducktory");
-    assert_eq!(query["redirect_uri"], CALLBACK);
+    assert_eq!(query["redirect_uri"], RETURN);
     assert_eq!(query["resource"], "https://api.openai.com/v1");
     assert_eq!(query["code_challenge_method"], "S256");
     assert_eq!(
@@ -356,7 +356,7 @@ async fn an_owner_signs_in() {
     let form = extension.openai.last_form();
     assert_eq!(form["client_id"], "oaiapp_1");
     assert_eq!(form["code"], "a-code");
-    assert_eq!(form["redirect_uri"], CALLBACK);
+    assert_eq!(form["redirect_uri"], RETURN);
     assert_eq!(form["resource"], "https://api.openai.com/v1");
     assert!(form.contains_key("code_verifier"));
 
@@ -377,6 +377,28 @@ async fn an_owner_signs_in() {
             "<stack><facts><fact label=\"ChatGPT account\">ada@example.com</fact></facts>{CARD_TEXT}\
              <button-link href=\"/sign-out\">Sign out</button-link></stack>"
         )
+    );
+}
+
+#[tokio::test]
+async fn the_return_moves_a_visitor_on_to_the_callback() {
+    let extension = Extension::connected_to_matara().await;
+    let answer = Client::builder()
+        .redirect(Policy::none())
+        .build()
+        .unwrap()
+        .get(format!(
+            "http://{}/return?code=a-code&state=a%20b",
+            extension.address
+        ))
+        .bearer_auth(EXTENSION_KEY)
+        .header("matara-base-url", "http://localhost:4100/ext/chatgpt/")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.headers()["location"],
+        "http://localhost:4100/ext/chatgpt/callback?code=a-code&state=a%20b"
     );
 }
 

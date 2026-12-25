@@ -49,6 +49,7 @@ impl Extension for Service {
             "hooks": [],
             "title": "ChatGPT",
             "ui": {"settings": "/settings"},
+            "routes": [{"path": "/return", "public": true}],
         })
     }
 
