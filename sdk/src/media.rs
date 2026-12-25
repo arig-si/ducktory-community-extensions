@@ -23,6 +23,43 @@ pub struct MediaModel {
     pub description: String,
 }
 
+/// The params of `mediaModel/list`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MediaModelSearch {
+    pub kind: Option<MediaKind>,
+    /// What the agent is looking for, in its own words.
+    pub query: Option<String>,
+    /// The `next_cursor` of the page before.
+    pub cursor: Option<String>,
+}
+
+/// The answer to `mediaModel/list`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaModelPage {
+    pub models: Vec<MediaModel>,
+    /// Finds the next page. `None` on the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// The models that have a word of the query in their name or description, those with the most
+/// words first.
+pub(crate) fn matching(mut models: Vec<MediaModel>, query: &str) -> Vec<MediaModel> {
+    let query = query.to_lowercase();
+    let missing = |model: &MediaModel| {
+        let text = format!("{} {}", model.name, model.description).to_lowercase();
+        query
+            .split_whitespace()
+            .filter(|word| !text.contains(word))
+            .count()
+    };
+    let words = query.split_whitespace().count();
+    models.retain(|model| missing(model) < words);
+    models.sort_by_key(missing);
+    models
+}
+
 /// The answer to `mediaModel/get`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
