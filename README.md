@@ -11,6 +11,7 @@ An Extension is a separate program that Ducktory connects to over a WebSocket, a
 | Extension | Identifier | Command |
 | --- | --- | --- |
 | [ChatGPT](extensions/chatgpt) | `ai.ducktory.chatgpt` | `ducktory-chatgpt` |
+| [ElevenLabs](extensions/elevenlabs) | `ai.ducktory.elevenlabs` | `ducktory-elevenlabs` |
 | [GitHub](extensions/github) | `ai.ducktory.github` | `ducktory-github` |
 | [Grok](extensions/grok) | `ai.ducktory.grok` | `ducktory-grok` |
 | [OpenAI](extensions/openai) | `ai.ducktory.openai` | `ducktory-openai` |

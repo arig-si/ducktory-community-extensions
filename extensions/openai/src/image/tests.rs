@@ -140,7 +140,7 @@ async fn an_image_larger_than_a_message_arrives_whole() {
 async fn the_agent_reads_why_there_is_no_image() {
     let workbench = TempDir::new().unwrap();
     let refusal = json!({"error": {"code": "moderation_blocked", "message": "Your request was rejected by the safety system."}});
-    let not_written = "Could not write the image into the Workbench: mkdir";
+    let not_written = "Could not write the file into the Workbench: mkdir";
     std::fs::write(workbench.path().join("media"), "a file").unwrap();
     for (status, answer, message) in [
         (

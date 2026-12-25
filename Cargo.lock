@@ -545,6 +545,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ducktory-elevenlabs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "ducktory-extension-sdk",
+ "futures-util",
+ "maud",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "ducktory-extension-sdk"
 version = "0.1.0"
 dependencies = [
@@ -593,6 +614,8 @@ dependencies = [
  "axum",
  "ducktory-extension-sdk",
  "futures-util",
+ "hex",
+ "hmac 0.12.1",
  "maud",
  "openidconnect",
  "rand 0.8.8",
@@ -600,6 +623,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "time",
  "tokio",
  "tokio-tungstenite 0.30.0",

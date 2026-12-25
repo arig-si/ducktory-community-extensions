@@ -30,7 +30,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-use crate::{Service, State, grok::Grok, settings};
+use crate::{Service, State, grok::Grok};
 
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 const CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
@@ -62,6 +62,9 @@ struct XAi {
     /// The answers to polls for a video, in turn.
     video: Arc<Mutex<VecDeque<(StatusCode, Value)>>>,
     media_requests: Arc<Mutex<Vec<(String, Value)>>>,
+    model_calls: Arc<Mutex<Vec<Value>>>,
+    /// How many of the next requests for the model list fail.
+    lists_failing: Arc<Mutex<u8>>,
     forms: Forms,
 }
 
@@ -84,6 +87,8 @@ impl XAi {
             ))),
             video: Arc::default(),
             media_requests: Arc::default(),
+            model_calls: Arc::default(),
+            lists_failing: Arc::default(),
             forms: Forms::default(),
         };
         let issuer = xai.issuer.clone();
@@ -100,7 +105,8 @@ impl XAi {
         });
         let keys = CoreJsonWebKeySet::new(vec![SIGNING_KEY.as_verification_key()]);
         let (devices, tokens, revocations) = (xai.clone(), xai.clone(), xai.clone());
-        let (media, polls) = (xai.clone(), xai.clone());
+        let (media, polls, chat) = (xai.clone(), xai.clone(), xai.clone());
+        let lists = xai.clone();
         let router = Router::new()
             .route(
                 "/.well-known/openid-configuration",
@@ -121,6 +127,44 @@ impl XAi {
                     revocations.forms.lock().unwrap().push(form);
                     *revocations.revoke_status.lock().unwrap()
                 }),
+            )
+            .route(
+                "/v1/models",
+                get(move || async move {
+                    let mut failing = lists.lists_failing.lock().unwrap();
+                    if *failing > 0 {
+                        *failing -= 1;
+                        return Err(StatusCode::SERVICE_UNAVAILABLE);
+                    }
+                    Ok(Json(json!({"data": [
+                        {
+                            "id": "grok-4.3", "aliases": ["grok-4.3-latest"], "created": 1,
+                            "context_length": 1000000, "prompt_text_token_price": 12500,
+                            "cached_prompt_text_token_price": 2000,
+                            "completion_text_token_price": 25000,
+                        },
+                        {
+                            "id": "grok-4.7", "aliases": [], "created": 2,
+                            "context_length": 500000, "prompt_text_token_price": 20000,
+                            "cached_prompt_text_token_price": 5000,
+                            "completion_text_token_price": 60000,
+                        },
+                        {
+                            "id": "grok-imagine-image", "aliases": [], "created": 3,
+                            "context_length": 16000, "image_price": 200000000,
+                        },
+                    ]})))
+                }),
+            )
+            .route(
+                "/v1/responses",
+                post(
+                    move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                        assert_eq!(headers["authorization"], "Bearer access-1");
+                        chat.model_calls.lock().unwrap().push(body);
+                        ([("content-type", "text/event-stream")], "data: {}\n\n")
+                    },
+                ),
             )
             .route(
                 "/v1/{kind}/{action}",
@@ -220,6 +264,7 @@ struct Kept {
     storage: BTreeMap<String, Value>,
     timers: Vec<String>,
     files: Vec<Value>,
+    work_item_ended: bool,
 }
 
 struct Extension {
@@ -246,7 +291,7 @@ impl Extension {
         )
         .unwrap();
         let state = Arc::new(Service::new(EXTENSION_KEY.into(), grok));
-        let address = serve(crate::router(state.clone(), settings::routes())).await;
+        let address = serve(crate::router(state.clone(), crate::routes())).await;
 
         let mut request = format!("ws://{address}/matara")
             .into_client_request()
@@ -339,6 +384,22 @@ impl Extension {
         self.state.clone().generate_media(matara, request).await
     }
 
+    async fn get_inference(&self, params: Value) -> ducktory_extension_sdk::Reply {
+        let matara = self.state.matara().unwrap();
+        self.state.clone().get_inference(matara, params).await
+    }
+
+    async fn call_model(&self, key: &str, body: &Value) -> Response {
+        Client::new()
+            .post(format!("http://{}/v1/responses", self.address))
+            .bearer_auth(EXTENSION_KEY)
+            .header("matara-forwarded-authorization", format!("Bearer {key}"))
+            .json(body)
+            .send()
+            .await
+            .unwrap()
+    }
+
     fn written(&self) -> Vec<Value> {
         self.matara.lock().unwrap().files.clone()
     }
@@ -376,6 +437,7 @@ impl Kept {
                 self.files.push(params.clone());
                 json!({})
             }
+            "workItem/get" => json!({"ended": self.work_item_ended}),
             other => panic!("unexpected {other}"),
         };
         json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
@@ -753,4 +815,47 @@ async fn an_agent_reads_why_there_is_no_file() {
         assert_eq!(failure("grok-imagine-video").await, message);
     }
     assert!(extension.written().is_empty());
+}
+
+#[tokio::test]
+async fn a_work_item_gets_a_model_and_a_key_of_its_own() {
+    let extension = Extension::connected_to_matara().await;
+    let wanted = json!({"workItemId": "wi_1", "model": "grok-4.3-latest"});
+    let refused = extension.get_inference(wanted.clone()).await.unwrap_err();
+    assert!(refused.message.contains("signed in"));
+
+    extension.sign_in().await;
+    *extension.xai.lists_failing.lock().unwrap() = 1;
+    let given = extension.get_inference(wanted).await.unwrap();
+    assert_eq!(given["path"], "/v1");
+    assert_eq!(given["api"], "responses");
+    assert_eq!(
+        given["model"],
+        json!({"id": "grok-4.3", "input": 1.25, "output": 2.5, "cachedRead": 0.2, "contextWindow": 1000000})
+    );
+    let newest = extension.get_inference(json!({"workItemId": "wi_1"})).await;
+    assert_eq!(newest.unwrap()["model"]["id"], "grok-4.7");
+    let image = json!({"workItemId": "wi_1", "model": "grok-imagine-image"});
+    let error = extension.get_inference(image).await.unwrap_err();
+    assert!(error.message.ends_with("It offers: grok-4.7, grok-4.3."));
+
+    *extension.xai.lists_failing.lock().unwrap() = 3;
+    let down = extension.get_inference(json!({"workItemId": "wi_1"})).await;
+    assert_eq!(
+        down.unwrap_err().message,
+        "xAI refused (503 Service Unavailable)."
+    );
+
+    let key = given["key"].as_str().unwrap();
+    let body = json!({"model": "grok-4.3", "input": [], "tools": [{"type": "function"}]});
+    let answer = extension.call_model(key, &body).await;
+    assert_eq!(answer.headers()["content-type"], "text/event-stream");
+    assert_eq!(answer.text().await.unwrap(), "data: {}\n\n");
+
+    for wrong in ["", "wi_1", &key.replace("wi_1", "wi_2")] {
+        assert_eq!(extension.call_model(wrong, &body).await.status(), 401);
+    }
+    extension.matara.lock().unwrap().work_item_ended = true;
+    assert_eq!(extension.call_model(key, &body).await.status(), 401);
+    assert_eq!(*extension.xai.model_calls.lock().unwrap(), [body]);
 }

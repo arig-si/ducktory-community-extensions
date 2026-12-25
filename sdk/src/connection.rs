@@ -44,6 +44,11 @@ const WORK_ITEM_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer than Matara waits for the Workbench's provider.
 const FILE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
+/// Base64 characters in one message to Matara, which takes 8 MB. A multiple of 4, so each part
+/// decodes on its own.
+const DATA_PART: usize = 6_000_000;
+const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
+const ANSWER_MARGIN: Duration = Duration::from_secs(10);
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -153,7 +158,8 @@ pub trait Extension: Send + Sync + 'static {
         async { Err(RpcError::method_not_found()) }
     }
 
-    /// Generates, puts the files in the Workbench, as with [`Matara::write_file`], and answers.
+    /// Generates, puts the files in the Workbench, with [`Matara::write_file`] or
+    /// [`Matara::write_data`], and answers.
     /// Called only with input that fits the `input_schema` of [`Extension::get_media_model`].
     fn generate_media(
         self: Arc<Self>,
@@ -285,6 +291,57 @@ impl Matara {
     ) -> Result<(), RpcError> {
         let params = json!({"workbenchId": workbench_id, "path": path, "from": from});
         self.request("file/write", params, FILE_TIMEOUT).await?;
+        Ok(())
+    }
+
+    /// Writes `data`, a file in base64, into `path` through commands in the Workbench, which need
+    /// `sh` and `base64` there. For a file that has no URL for [`Matara::write_file`].
+    pub async fn write_data(
+        &self,
+        workbench_id: &str,
+        path: &str,
+        data: &str,
+    ) -> Result<(), RpcError> {
+        let mut script = r#"mkdir -p -- "$(dirname -- "$1")" && base64 -d > "$1.part""#;
+        let mut rest = data;
+        while !rest.is_empty() {
+            let (part, after) = rest
+                .split_at_checked(DATA_PART.min(rest.len()))
+                .ok_or_else(|| RpcError::internal("The file's data is not base64."))?;
+            self.pipe(workbench_id, script, path, part).await?;
+            script = r#"base64 -d >> "$1.part""#;
+            rest = after;
+        }
+        self.pipe(workbench_id, r#"mv -f -- "$1.part" "$1""#, path, "")
+            .await
+    }
+
+    async fn pipe(
+        &self,
+        workbench_id: &str,
+        script: &str,
+        path: &str,
+        stdin: &str,
+    ) -> Result<(), RpcError> {
+        let params = json!({
+            "workbenchId": workbench_id,
+            "command": ["sh", "-c", script, "sh", path],
+            "stdin": stdin,
+            "timeoutMs": EXEC_TIMEOUT.as_millis() as u64,
+        });
+        let failed =
+            |reason: &str| format!("Could not write the file into the Workbench: {reason}");
+        let answer = self
+            .request("workbench/exec", params, EXEC_TIMEOUT + ANSWER_MARGIN)
+            .await
+            .map_err(|error| RpcError {
+                code: error.code,
+                message: failed(&error.message),
+            })?;
+        if answer["exitCode"] != 0 {
+            let stderr = answer["stderr"].as_str().unwrap_or_default();
+            return Err(RpcError::internal(failed(stderr.trim())));
+        }
         Ok(())
     }
 
