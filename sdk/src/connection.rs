@@ -35,6 +35,7 @@ const PROTOCOL_VERSION: i64 = 1;
 const MAX_MESSAGE_BYTES: usize = 8_000_000;
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const STORAGE_TIMEOUT: Duration = Duration::from_secs(10);
+const WORK_ITEM_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMER_TIMEOUT: Duration = Duration::from_secs(30);
 
 const PARSE_ERROR: i64 = -32700;
@@ -87,6 +88,21 @@ pub trait Extension: Send + Sync + 'static {
     ) -> impl Future<Output = Reply> + Send {
         let _ = (matara, params);
         async { Ok(json!({})) }
+    }
+
+    /// Answers `inference/get`.
+    fn get_inference(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        params: Value,
+    ) -> impl Future<Output = Reply> + Send {
+        let _ = (matara, params);
+        async {
+            Err(RpcError {
+                code: METHOD_NOT_FOUND,
+                message: "This Extension offers no models.".into(),
+            })
+        }
     }
 
     fn timer_fired(
@@ -169,6 +185,17 @@ impl Matara {
         self.request("storage/delete", json!({"key": key}), STORAGE_TIMEOUT)
             .await?;
         Ok(())
+    }
+
+    pub async fn work_item_ended(&self, work_item: &str) -> Result<bool, RpcError> {
+        self.request(
+            "workItem/get",
+            json!({"workItemId": work_item}),
+            WORK_ITEM_TIMEOUT,
+        )
+        .await?["ended"]
+            .as_bool()
+            .ok_or_else(|| RpcError::internal("Matara sent an unreadable workItem/get result."))
     }
 
     pub async fn create_timer(&self, at: OffsetDateTime, payload: Value) -> Result<(), RpcError> {
@@ -392,18 +419,18 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                 }
             }
             "initialize" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
-            "workbench/prepare" | "timer/fired" if initialized => {
+            "workbench/prepare" | "inference/get" | "timer/fired" if initialized => {
                 let (extension, matara) = (extension.clone(), matara.clone());
                 handlers.spawn(async move {
-                    let reply = if method == "timer/fired" {
-                        extension.timer_fired(matara.clone(), params).await
-                    } else {
-                        extension.prepare(matara.clone(), params).await
+                    let reply = match method.as_str() {
+                        "timer/fired" => extension.timer_fired(matara.clone(), params).await,
+                        "inference/get" => extension.get_inference(matara.clone(), params).await,
+                        _ => extension.prepare(matara.clone(), params).await,
                     };
                     matara.respond(&id, reply);
                 });
             }
-            "workbench/prepare" | "timer/fired" => {
+            "workbench/prepare" | "inference/get" | "timer/fired" => {
                 matara.refuse(&id, INVALID_REQUEST, "Invalid Request")
             }
             _ => matara.refuse(&id, METHOD_NOT_FOUND, "Method not found"),

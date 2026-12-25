@@ -1,6 +1,6 @@
 # ChatGPT Extension
 
-The ChatGPT Extension signs a Matara installation in to one ChatGPT account and keeps the session fresh. It does not run agents on that account yet.
+The ChatGPT Extension signs a Matara installation in to one ChatGPT account, keeps the session fresh and lets agents use the models of that account's plan.
 
 It is a Matara Extension that speaks Extension protocol version 1. It asks for no Extension Hooks. Matara stores its state.
 
@@ -27,3 +27,20 @@ As an Owner, open **Settings** in Matara and choose **Sign in with ChatGPT** on 
 The Extension renews the session every hour. OpenAI ends a session that was not renewed for 30 days, and you can end it in ChatGPT's settings. The card then asks you to sign in again, with the same account.
 
 **Sign out** ends the session at OpenAI and forgets the account. Sign out first to use another account.
+
+## Run agents on the plan
+
+Name the Extension and a model in the settings of a Station's Ducktory Harness:
+
+```yaml
+worker:
+  llm:
+    harness:
+      ducktory: { model: gpt-6-luna, inference: ai.ducktory.chatgpt }
+```
+
+Without `model` the agent uses the first one the plan lists. A model the plan does not offer stops the Work Item with a Blocker that lists those it does.
+
+The agent never sees the account's tokens. It gets a key that works for its Work Item only, until the Work Item is accepted or cancelled, and calls the model through Matara and this Extension. **Sign out** stops every agent's calls too.
+
+A Work Item's cost is counted at OpenAI's API prices, although the plan is not billed per token. A model whose price this Extension does not know costs nothing in Matara.
