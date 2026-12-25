@@ -1,6 +1,6 @@
 # Grok Extension
 
-The Grok Extension signs a Matara installation in with one Grok subscription and generates images and videos for agents on it.
+The Grok Extension signs a Matara installation in with one Grok subscription and lets agents use its models, for their own thinking and to make images and videos.
 
 It is a Matara Extension that speaks Extension protocol version 1. It asks for no Extension Hooks. Matara stores its state.
 
@@ -36,3 +36,20 @@ As an Owner, open **Settings** in Matara and choose **Sign in with Grok** on the
 The Extension renews the session before its access token expires. When xAI has ended the session, the card asks you to sign in again.
 
 **Sign out** ends the session at xAI and forgets the account.
+
+## Run agents on the subscription
+
+Name the Extension and a model in the settings of a Station's Ducktory Harness:
+
+```yaml
+worker:
+  llm:
+    harness:
+      ducktory: { model: grok-4.7, inference: ai.ducktory.grok }
+```
+
+Without `model` the agent uses the newest one. A model the subscription does not offer stops the Work Item with a Blocker that lists those it does.
+
+The agent never sees the account's tokens. It gets a key that works for its Work Item only, until the Work Item is accepted or cancelled, and calls the model through Matara and this Extension. **Sign out** stops every agent's calls too.
+
+A Work Item's cost is counted at the prices xAI lists for its API. xAI doubles them for a call with 200,000 input tokens or more, which the cost in Matara leaves out.
