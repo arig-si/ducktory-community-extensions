@@ -1,11 +1,15 @@
 mod grok;
+mod image;
 mod session;
 mod settings;
 
 use std::{env, sync::Arc};
 
 use anyhow::Result;
-use ducktory_extension_sdk::{Connection, Extension, Failure, HttpResult, Matara, Reply, router};
+use ducktory_extension_sdk::{
+    Connection, Extension, Failure, GeneratedImage, HttpResult, ImageRequest, Matara, Model, Reply,
+    RpcError, router,
+};
 use openidconnect::CsrfToken;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::Mutex};
@@ -53,6 +57,18 @@ impl Extension for Service {
         })
     }
 
+    fn models(&self) -> Vec<Model> {
+        image::models()
+    }
+
+    async fn generate_image(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        request: ImageRequest,
+    ) -> Result<GeneratedImage, RpcError> {
+        image::generate(&self, &matara, request).await
+    }
+
     async fn timer_fired(self: Arc<Self>, matara: Arc<Matara>, _params: Value) -> Reply {
         session::current(&self, &matara).await?;
         Ok(json!({}))
@@ -62,7 +78,7 @@ impl Extension for Service {
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
-    let grok = Grok::new(grok::ISSUER)?;
+    let grok = Grok::new(grok::ISSUER, grok::API)?;
     let state = Service::new(env::var("MATARA_EXTENSION_KEY")?, grok);
 
     let listener = TcpListener::bind("0.0.0.0:8080").await?;

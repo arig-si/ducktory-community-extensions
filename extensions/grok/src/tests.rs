@@ -5,10 +5,10 @@ use std::{
 
 use axum::{
     Form, Json, Router,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use ducktory_extension_sdk::Extension as _;
+use ducktory_extension_sdk::{Extension as _, GeneratedImage, ImageRequest, RpcError};
 use futures_util::{SinkExt, StreamExt};
 use openidconnect::{
     Audience, EmptyAdditionalClaims, EndUserEmail, IssuerUrl, JsonWebKeyId, PrivateSigningKey,
@@ -33,6 +33,7 @@ use crate::{Service, State, grok::Grok, settings};
 
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 const CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+const IMAGE_URL: &str = "https://imgen.x.ai/xai-imgen/xai-tmp-imgen-1.jpeg";
 const NOT_SIGNED_IN: &str = "<stack><text>Not signed in to Grok.</text>\
     <button-link href=\"/connect\">Sign in with Grok</button-link></stack>";
 
@@ -55,6 +56,8 @@ struct XAi {
     rotates: Arc<Mutex<bool>>,
     tells_account: Arc<Mutex<bool>>,
     revoke_status: Arc<Mutex<StatusCode>>,
+    image: Arc<Mutex<(StatusCode, Value)>>,
+    image_requests: Arc<Mutex<Vec<(String, Value)>>>,
     forms: Forms,
 }
 
@@ -68,6 +71,14 @@ impl XAi {
             rotates: Arc::new(Mutex::new(true)),
             tells_account: Arc::new(Mutex::new(true)),
             revoke_status: Arc::new(Mutex::new(StatusCode::OK)),
+            image: Arc::new(Mutex::new((
+                StatusCode::OK,
+                json!({
+                    "data": [{"url": IMAGE_URL, "mime_type": "image/jpeg"}],
+                    "usage": {"cost_in_usd_ticks": 200000000},
+                }),
+            ))),
+            image_requests: Arc::default(),
             forms: Forms::default(),
         };
         let issuer = xai.issuer.clone();
@@ -84,6 +95,7 @@ impl XAi {
         });
         let keys = CoreJsonWebKeySet::new(vec![SIGNING_KEY.as_verification_key()]);
         let (devices, tokens, revocations) = (xai.clone(), xai.clone(), xai.clone());
+        let images = xai.clone();
         let router = Router::new()
             .route(
                 "/.well-known/openid-configuration",
@@ -104,6 +116,17 @@ impl XAi {
                     revocations.forms.lock().unwrap().push(form);
                     *revocations.revoke_status.lock().unwrap()
                 }),
+            )
+            .route(
+                "/v1/images/generations",
+                post(
+                    move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                        let bearer = headers["authorization"].to_str().unwrap().into();
+                        images.image_requests.lock().unwrap().push((bearer, body));
+                        let (status, answer) = images.image.lock().unwrap().clone();
+                        (status, Json(answer))
+                    },
+                ),
             );
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         xai
@@ -177,6 +200,7 @@ impl XAi {
 struct Kept {
     storage: BTreeMap<String, Value>,
     timers: Vec<String>,
+    files: Vec<Value>,
 }
 
 struct Extension {
@@ -196,7 +220,7 @@ async fn serve(router: Router) -> String {
 impl Extension {
     async fn connected_to_matara() -> Self {
         let xai = XAi::start().await;
-        let grok = Grok::new(&xai.issuer).unwrap();
+        let grok = Grok::new(&xai.issuer, &format!("{}/v1", xai.issuer)).unwrap();
         let state = Arc::new(Service::new(EXTENSION_KEY.into(), grok));
         let address = serve(crate::router(state.clone(), settings::routes())).await;
 
@@ -283,6 +307,18 @@ impl Extension {
         session["value"]["expires_at"] = json!(0);
     }
 
+    async fn generate(&self, options: Value) -> Result<GeneratedImage, RpcError> {
+        let mut request = json!({
+            "workbenchId": "wb_1", "model": "grok-imagine-image", "prompt": "A duck",
+            "path": "images/duck",
+        });
+        let options = options.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(options);
+        let request: ImageRequest = serde_json::from_value(request).unwrap();
+        let matara = self.state.matara().unwrap();
+        self.state.clone().generate_image(matara, request).await
+    }
+
     async fn fire_timer(&self) -> bool {
         let matara = self.state.matara().unwrap();
         self.state
@@ -311,6 +347,10 @@ impl Kept {
             "timer/create" => {
                 self.timers.push(params["at"].as_str().unwrap().into());
                 json!({"timerId": "tmr_1"})
+            }
+            "file/write" => {
+                self.files.push(params.clone());
+                json!({})
             }
             other => panic!("unexpected {other}"),
         };
@@ -482,4 +522,77 @@ async fn an_owner_signs_out() {
     let page = extension.sign_out().await.text().await.unwrap();
     assert!(page.contains("Signed out here only"), "{page}");
     assert_eq!(extension.stored("session"), None);
+}
+
+#[tokio::test]
+async fn an_image_goes_from_xai_into_the_workbench() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    let image = extension
+        .generate(json!({"aspectRatio": "16:9", "resolution": "2K"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        json!(image),
+        json!({"path": "images/duck.jpg", "mediaType": "image/jpeg", "warnings": []})
+    );
+    assert_eq!(
+        extension.matara.lock().unwrap().files,
+        [json!({"workbenchId": "wb_1", "path": "images/duck.jpg", "from": IMAGE_URL})]
+    );
+
+    extension.generate(json!({})).await.unwrap();
+    assert_eq!(
+        *extension.xai.image_requests.lock().unwrap(),
+        [
+            (
+                "Bearer access-1".into(),
+                json!({
+                    "model": "grok-imagine-image", "prompt": "A duck",
+                    "aspect_ratio": "16:9", "resolution": "2k",
+                })
+            ),
+            (
+                "Bearer access-1".into(),
+                json!({"model": "grok-imagine-image", "prompt": "A duck"})
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_agent_reads_why_there_is_no_image() {
+    let extension = Extension::connected_to_matara().await;
+    let error = extension.generate(json!({})).await.unwrap_err();
+    assert!(error.message.starts_with("Not signed in to Grok."));
+    assert!(extension.xai.image_requests.lock().unwrap().is_empty());
+
+    extension.sign_in().await;
+    for (status, answer, message) in [
+        (
+            StatusCode::FORBIDDEN,
+            json!({"code": "permission-denied", "error": "No active Grok subscription."}),
+            "xAI refused the image (403 Forbidden): No active Grok subscription.",
+        ),
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({}),
+            "xAI refused the image (502 Bad Gateway).",
+        ),
+        (
+            StatusCode::OK,
+            json!({"data": []}),
+            "xAI answered without an image.",
+        ),
+        (
+            StatusCode::OK,
+            json!({"data": [{"url": IMAGE_URL, "mime_type": "image/x-new"}]}),
+            "xAI made an image of an unknown format, image/x-new.",
+        ),
+    ] {
+        *extension.xai.image.lock().unwrap() = (status, answer);
+        let error = extension.generate(json!({})).await.unwrap_err();
+        assert_eq!(error.message, message);
+    }
+    assert!(extension.matara.lock().unwrap().files.is_empty());
 }

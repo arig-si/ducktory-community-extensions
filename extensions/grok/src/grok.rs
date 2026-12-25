@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ducktory_extension_sdk::{Failure, HttpResult};
+use ducktory_extension_sdk::{Failure, HttpResult, ImageRequest, RpcError};
 use openidconnect::{
     AdditionalProviderMetadata, ClientId, DeviceAuthorizationUrl, DeviceCodeErrorResponseType,
     EndpointMaybeSet, EndpointNotSet, EndpointSet, ErrorResponseType, IssuerUrl, Nonce,
@@ -14,11 +14,13 @@ use openidconnect::{
     },
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::session::{Account, Session};
 
 pub(crate) const ISSUER: &str = "https://auth.x.ai";
+pub(crate) const API: &str = "https://api.x.ai/v1";
 /// The Grok command line's public client.
 const CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 const SCOPES: [&str; 5] = [
@@ -29,6 +31,7 @@ const SCOPES: [&str; 5] = [
     "api:access",
 ];
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Endpoints {
@@ -65,10 +68,28 @@ type Client = CoreClient<
 pub(crate) struct Grok {
     http: reqwest::Client,
     issuer: IssuerUrl,
+    api: String,
+}
+
+#[derive(Deserialize)]
+struct Images {
+    data: Vec<Image>,
+}
+
+/// An image xAI made, at an address that works for a short time.
+#[derive(Deserialize)]
+pub(crate) struct Image {
+    pub url: String,
+    pub mime_type: String,
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    error: String,
 }
 
 impl Grok {
-    pub fn new(issuer: &str) -> anyhow::Result<Self> {
+    pub fn new(issuer: &str, api: &str) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("ducktory-grok/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -78,6 +99,7 @@ impl Grok {
         Ok(Self {
             http,
             issuer: IssuerUrl::new(issuer.into())?,
+            api: api.into(),
         })
     }
 
@@ -172,6 +194,50 @@ impl Grok {
             .and_then(reqwest::Response::error_for_status)
             .map_err(|_| upstream())?;
         Ok(())
+    }
+
+    pub async fn image(
+        &self,
+        session: &Session,
+        request: &ImageRequest,
+    ) -> Result<Image, RpcError> {
+        let mut body = json!({"model": request.model, "prompt": request.prompt});
+        if let Some(ratio) = &request.aspect_ratio {
+            body["aspect_ratio"] = json!(ratio);
+        }
+        if let Some(resolution) = &request.resolution {
+            body["resolution"] = json!(resolution.to_lowercase());
+        }
+        let answer = self
+            .http
+            .post(format!("{}/images/generations", self.api))
+            .timeout(IMAGE_TIMEOUT)
+            .bearer_auth(&session.access_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| {
+                RpcError::internal(if error.is_timeout() {
+                    "xAI did not answer in time."
+                } else {
+                    "xAI could not be reached."
+                })
+            })?;
+        let status = answer.status();
+        if !status.is_success() {
+            let reason = match answer.json::<Refusal>().await {
+                Ok(refusal) => format!("xAI refused the image ({status}): {}", refusal.error),
+                Err(_) => format!("xAI refused the image ({status})."),
+            };
+            tracing::warn!("{reason}");
+            return Err(RpcError::internal(reason));
+        }
+        answer
+            .json::<Images>()
+            .await
+            .ok()
+            .and_then(|images| images.data.into_iter().next())
+            .ok_or_else(|| RpcError::internal("xAI answered without an image."))
     }
 
     async fn client(&self) -> HttpResult<Client> {
