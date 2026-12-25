@@ -625,6 +625,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ducktory-scenario"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "ducktory-extension-sdk",
+ "futures-util",
+ "maud",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"

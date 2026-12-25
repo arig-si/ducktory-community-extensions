@@ -14,6 +14,7 @@ An Extension is a separate program that Ducktory connects to over a WebSocket, a
 | [GitHub](extensions/github) | `ai.ducktory.github` | `ducktory-github` |
 | [Grok](extensions/grok) | `ai.ducktory.grok` | `ducktory-grok` |
 | [OpenAI](extensions/openai) | `ai.ducktory.openai` | `ducktory-openai` |
+| [Scenario](extensions/scenario) | `ai.ducktory.scenario` | `ducktory-scenario` |
 
 One image, `ghcr.io/arig-si/ducktory-community-extensions`, holds them all. Run one container per Extension, with the Extension's command. Each README says how to register and configure its Extension.
 
