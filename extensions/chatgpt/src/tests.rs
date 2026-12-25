@@ -5,7 +5,7 @@ use std::{
 
 use axum::{
     Form, Json, Router,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use ducktory_extension_sdk::Extension as _;
@@ -30,7 +30,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-use crate::{Service, State, chatgpt::ChatGpt, settings};
+use crate::{Service, State, chatgpt::ChatGpt};
 
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 const RETURN: &str = "http://127.0.0.1:4100/ext/chatgpt/return";
@@ -57,6 +57,7 @@ struct OpenAi {
     refresh_error: Arc<Mutex<Option<(StatusCode, &'static str)>>>,
     revoke_status: Arc<Mutex<StatusCode>>,
     forms: Forms,
+    model_calls: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
 impl OpenAi {
@@ -73,6 +74,7 @@ impl OpenAi {
             refresh_error: Arc::default(),
             revoke_status: Arc::new(Mutex::new(StatusCode::OK)),
             forms: Forms::default(),
+            model_calls: Arc::default(),
         };
         let issuer = openai.issuer.clone();
         let discovery = json!({
@@ -86,12 +88,32 @@ impl OpenAi {
             "id_token_signing_alg_values_supported": ["RS256"],
         });
         let keys = CoreJsonWebKeySet::new(vec![SIGNING_KEY.as_verification_key()]);
-        let (tokens, revocations) = (openai.clone(), openai.clone());
+        let (tokens, revocations, models) = (openai.clone(), openai.clone(), openai.clone());
         let router =
             Router::new()
                 .route(
                     "/.well-known/openid-configuration",
                     get(move || async move { Json(discovery) }),
+                )
+                .route(
+                    "/v1/models",
+                    get(|| async {
+                        Json(json!({"models": [
+                            {"slug": "hidden", "visibility": "hide"},
+                            {"slug": "gpt-6.2-sol", "visibility": "list", "context_window": 500000},
+                            {"slug": "unpriced", "visibility": "list"},
+                        ]}))
+                    }),
+                )
+                .route(
+                    "/v1/responses",
+                    post(
+                        move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                            let bearer = headers["authorization"].to_str().unwrap().to_owned();
+                            models.model_calls.lock().unwrap().push((bearer, body));
+                            ([("content-type", "text/event-stream")], "data: {}\n\n")
+                        },
+                    ),
                 )
                 .route("/jwks", get(move || async move { Json(keys) }))
                 .route(
@@ -166,6 +188,7 @@ impl OpenAi {
 struct Kept {
     storage: BTreeMap<String, Value>,
     timers: Vec<String>,
+    work_item_ended: bool,
 }
 
 struct Extension {
@@ -185,9 +208,9 @@ async fn serve(router: Router) -> String {
 impl Extension {
     async fn connected_to_matara() -> Self {
         let openai = OpenAi::start().await;
-        let chatgpt = ChatGpt::new(&openai.issuer).unwrap();
+        let chatgpt = ChatGpt::new(&openai.issuer, &format!("{}/v1", openai.issuer)).unwrap();
         let state = Arc::new(Service::new(EXTENSION_KEY.into(), chatgpt));
-        let address = serve(crate::router(state.clone(), settings::routes())).await;
+        let address = serve(crate::router(state.clone(), crate::routes())).await;
 
         let mut request = format!("ws://{address}/matara")
             .into_client_request()
@@ -300,6 +323,7 @@ impl Kept {
                 self.timers.push(params["at"].as_str().unwrap().into());
                 json!({"timerId": "tmr_1"})
             }
+            "workItem/get" => json!({"ended": self.work_item_ended}),
             other => panic!("unexpected {other}"),
         };
         json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
@@ -520,4 +544,66 @@ fn expire(extension: &Extension) {
     let mut matara = extension.matara.lock().unwrap();
     let session = matara.storage.get_mut("session").unwrap();
     session["value"]["expires_at"] = json!(0);
+}
+
+impl Extension {
+    async fn get_inference(&self, params: Value) -> ducktory_extension_sdk::Reply {
+        let matara = self.state.matara().unwrap();
+        self.state.clone().get_inference(matara, params).await
+    }
+
+    async fn call_model(&self, key: &str, body: &Value) -> Response {
+        Client::new()
+            .post(format!("http://{}/v1/responses", self.address))
+            .bearer_auth(EXTENSION_KEY)
+            .header("matara-forwarded-authorization", format!("Bearer {key}"))
+            .json(body)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_work_item_gets_a_model_and_a_key_of_its_own() {
+    let extension = Extension::connected_to_matara().await;
+    let sol = json!({"workItemId": "wi_1", "model": "gpt-6.2-sol"});
+    let refused = extension.get_inference(sol.clone()).await.unwrap_err();
+    assert!(refused.message.contains("signed in"));
+
+    extension.sign_in().await;
+    let given = extension.get_inference(sol).await.unwrap();
+    assert_eq!(given["path"], "/v1");
+    assert_eq!(given["api"], "responses");
+    assert_eq!(
+        given["model"],
+        json!({"id": "gpt-6.2-sol", "input": 2.0, "output": 10.0, "cachedRead": 0.1, "cachedWrite": 2.5, "contextWindow": 500000})
+    );
+    let first = extension.get_inference(json!({"workItemId": "wi_1"})).await;
+    assert_eq!(first.unwrap()["model"]["id"], "gpt-6.2-sol");
+    let hidden = json!({"workItemId": "wi_1", "model": "hidden"});
+    let error = extension.get_inference(hidden).await.unwrap_err();
+    assert!(error.message.contains("gpt-6.2-sol, unpriced"));
+
+    let key = given["key"].as_str().unwrap();
+    let body = json!({
+        "model": "gpt-6.2-sol",
+        "input": [{"role": "user", "content": "hi"}, {"type": "function_call", "name": "shell"}],
+        "tools": [{"type": "function", "name": "shell"}],
+    });
+    let answer = extension.call_model(key, &body).await;
+    assert_eq!(answer.headers()["content-type"], "text/event-stream");
+    assert_eq!(answer.text().await.unwrap(), "data: {}\n\n");
+    let (bearer, sent) = extension.openai.model_calls.lock().unwrap()[0].clone();
+    assert_eq!(bearer, "Bearer access-1");
+    assert_eq!(sent["tools"][0]["type"], "namespace");
+    assert_eq!(sent["tools"][0]["tools"], body["tools"]);
+    assert_eq!(sent["input"][1]["namespace"], "ducktory");
+
+    for wrong in ["", "wi_1", &key.replace("wi_1", "wi_2")] {
+        assert_eq!(extension.call_model(wrong, &body).await.status(), 401);
+    }
+    extension.matara.lock().unwrap().work_item_ended = true;
+    assert_eq!(extension.call_model(key, &body).await.status(), 401);
+    assert_eq!(extension.openai.model_calls.lock().unwrap().len(), 1);
 }
