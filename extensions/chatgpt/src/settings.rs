@@ -79,11 +79,6 @@ fn redirect_address(base: &str) -> HttpResult<RedirectUrl> {
     let mut address = Url::parse(base)
         .and_then(|base| base.join("return"))
         .map_err(|_| Failure::internal())?;
-    if !matches!(address.host_str(), Some("localhost" | "127.0.0.1")) {
-        return Err(Failure::conflict(
-            "Sign-in with ChatGPT works only when Ducktory runs on this machine, at localhost.",
-        ));
-    }
     address
         .set_host(Some("127.0.0.1"))
         .map_err(|_| Failure::internal())?;

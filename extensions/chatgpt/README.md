@@ -10,7 +10,7 @@ The sign-in is [OpenAI's offer for open-source and locally hosted apps](https://
 
 The account is for this installation's one owner and must not be shared with other people: OpenAI's [Terms of Use](https://openai.com/policies/row-terms-of-use/) forbid making your account available to anyone else.
 
-The owner's browser and Matara must be on the same machine, with Matara at `http://localhost`. OpenAI sends the browser back to `127.0.0.1` only, where the Extension's one public route moves it on to Matara's address.
+The owner's browser and Matara must be on the same machine. OpenAI sends the browser back to `127.0.0.1` only, where the Extension's one public route moves it on to Matara's address.
 
 ## Run and register it
 
