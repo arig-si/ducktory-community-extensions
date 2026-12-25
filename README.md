@@ -5,3 +5,20 @@
 > Found a bug or have an idea for an Extension? Open an issue in [arig-si/matara-ce](https://github.com/arig-si/matara-ce/issues). This repository does not take issues; report security problems privately through its Security tab.
 
 An Extension is a separate program that Ducktory connects to over a WebSocket, as the [Extension protocol](https://github.com/arig-si/matara/blob/main/docs/extension-protocol.md) describes.
+
+## Extensions
+
+| Extension | Identifier | Command |
+| --- | --- | --- |
+| [GitHub](extensions/github) | `ai.ducktory.github` | `ducktory-github` |
+
+One image, `ghcr.io/arig-si/ducktory-community-extensions`, holds them all. Run one container per Extension, with the Extension's command. Each README says how to register and configure its Extension.
+
+## Working on the Extensions
+
+The repository is one Cargo workspace. Each folder in `extensions/` is an Extension, whose binary is named `ducktory-<folder>`. [`sdk/`](sdk) holds what Extensions share: the connection to Ducktory, storage and the Settings card.
+
+```sh
+cargo test --workspace
+docker build --tag ducktory-community-extensions .
+```
