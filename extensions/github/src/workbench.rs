@@ -3,10 +3,10 @@ use std::time::Duration;
 use ducktory_extension_sdk::{Matara, RpcError, UNKNOWN_WORKBENCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::OffsetDateTime;
 
 use crate::{
-    Failure, State,
+    State,
     app::{self, App},
     grant::{self, Credentials, Grant},
 };
@@ -18,7 +18,6 @@ const GIT: &str = include_str!("workbench/git.sh");
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const ANSWER_MARGIN: Duration = Duration::from_secs(30);
-const TIMER_TIMEOUT: Duration = Duration::from_secs(30);
 const RENEW_AFTER: Duration = Duration::from_secs(50 * 60);
 const ERROR_LINES: usize = 5;
 const ERROR_CHARACTERS: usize = 1000;
@@ -98,7 +97,7 @@ async fn set_up(state: &State, matara: &Matara, request: Prepare) -> Result<Valu
     );
     let app = app::connected(state, matara)
         .await?
-        .ok_or_else(Failure::disconnected)?;
+        .ok_or_else(app::disconnected)?;
     let workbench = &request.workbench_id;
     let installed = exec(
         matara,
@@ -135,15 +134,15 @@ async fn set_up(state: &State, matara: &Matara, request: Prepare) -> Result<Valu
         Some(&credentials.token),
     )?;
 
-    create_timer(
-        matara,
-        renew_at,
-        Payload {
-            workbench_id: request.workbench_id,
-            configuration: json!(grant),
-        },
-    )
-    .await?;
+    matara
+        .create_timer(
+            renew_at,
+            json!(Payload {
+                workbench_id: request.workbench_id,
+                configuration: json!(grant),
+            }),
+        )
+        .await?;
     Ok(json!({}))
 }
 
@@ -182,7 +181,7 @@ async fn refresh(state: &State, matara: &Matara, payload: Payload) -> Result<(),
     let grant = Grant::parse(&payload.configuration)?;
     let app = app::connected(state, matara)
         .await?
-        .ok_or_else(Failure::disconnected)?;
+        .ok_or_else(app::disconnected)?;
     let (credentials, renew_at) = mint(state, &app, &grant).await?;
     let written = exec(
         matara,
@@ -200,7 +199,7 @@ async fn refresh(state: &State, matara: &Matara, payload: Payload) -> Result<(),
         "Writing the GitHub token",
         Some(&credentials.token),
     )?;
-    create_timer(matara, renew_at, payload).await
+    matara.create_timer(renew_at, json!(payload)).await
 }
 
 async fn mint(
@@ -235,27 +234,6 @@ async fn exec(
         .map_err(|error| failed("workbench/exec", error))?;
     serde_json::from_value(reply)
         .map_err(|_| RpcError::internal("Matara sent an unreadable workbench/exec result."))
-}
-
-async fn create_timer(
-    matara: &Matara,
-    at: OffsetDateTime,
-    payload: Payload,
-) -> Result<(), RpcError> {
-    let at = at
-        .replace_nanosecond(0)
-        .ok()
-        .and_then(|at| at.format(&Rfc3339).ok())
-        .ok_or_else(|| RpcError::internal("Could not work out when to renew the GitHub token."))?;
-    matara
-        .request(
-            "timer/create",
-            json!({"at": at, "payload": payload}),
-            TIMER_TIMEOUT,
-        )
-        .await
-        .map_err(|error| failed("timer/create", error))?;
-    Ok(())
 }
 
 fn failed(method: &str, error: RpcError) -> RpcError {

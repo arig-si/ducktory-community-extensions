@@ -8,12 +8,8 @@ mod workbench;
 use std::{env, sync::Arc};
 
 use anyhow::Result;
-use axum::{
-    Router,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
-use ducktory_extension_sdk::{Connection, Extension, Matara, Reply, RpcError};
+use axum::Router;
+use ducktory_extension_sdk::{Connection, Extension, Failure, HttpResult, Matara, Reply};
 use serde_json::{Value, json};
 
 use app::App;
@@ -64,60 +60,6 @@ impl Extension for Service {
 
     async fn timer_fired(self: Arc<Self>, matara: Arc<Matara>, params: Value) -> Reply {
         workbench::renew(&self, &matara, params).await
-    }
-}
-
-#[derive(Clone, Debug)]
-struct Failure(StatusCode, String);
-type HttpResult<T> = std::result::Result<T, Failure>;
-
-impl Failure {
-    fn bad(message: impl Into<String>) -> Self {
-        Self(StatusCode::BAD_REQUEST, message.into())
-    }
-
-    fn forbidden() -> Self {
-        Self(StatusCode::FORBIDDEN, "Access denied.".into())
-    }
-
-    fn conflict(message: impl Into<String>) -> Self {
-        Self(StatusCode::CONFLICT, message.into())
-    }
-
-    fn disconnected() -> Self {
-        Self::conflict("Connect a GitHub App on Matara's Settings page first.")
-    }
-
-    fn internal() -> Self {
-        Self(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The Extension could not complete the request.".into(),
-        )
-    }
-
-    fn upstream() -> Self {
-        Self(
-            StatusCode::BAD_GATEWAY,
-            "GitHub did not complete the request. Try again later.".into(),
-        )
-    }
-}
-
-impl From<Failure> for RpcError {
-    fn from(failure: Failure) -> Self {
-        Self::internal(failure.1)
-    }
-}
-
-impl From<RpcError> for Failure {
-    fn from(error: RpcError) -> Self {
-        Self(StatusCode::BAD_GATEWAY, error.message)
-    }
-}
-
-impl IntoResponse for Failure {
-    fn into_response(self) -> Response {
-        (self.0, self.1).into_response()
     }
 }
 

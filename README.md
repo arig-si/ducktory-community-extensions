@@ -10,13 +10,14 @@ An Extension is a separate program that Ducktory connects to over a WebSocket, a
 
 | Extension | Identifier | Command |
 | --- | --- | --- |
+| [ChatGPT](extensions/chatgpt) | `ai.ducktory.chatgpt` | `ducktory-chatgpt` |
 | [GitHub](extensions/github) | `ai.ducktory.github` | `ducktory-github` |
 
 One image, `ghcr.io/arig-si/ducktory-community-extensions`, holds them all. Run one container per Extension, with the Extension's command. Each README says how to register and configure its Extension.
 
 ## Working on the Extensions
 
-The repository is one Cargo workspace. Each folder in `extensions/` is an Extension, whose binary is named `ducktory-<folder>`. [`sdk/`](sdk) holds what Extensions share: the connection to Ducktory, storage and the Settings card.
+The repository is one Cargo workspace. Each folder in `extensions/` is an Extension, whose binary is named `ducktory-<folder>`. [`sdk/`](sdk) holds what Extensions share: the connection to Ducktory, storage, timers, the Settings card and the look of their pages.
 
 ```sh
 cargo test --workspace
