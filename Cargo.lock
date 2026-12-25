@@ -500,6 +500,7 @@ dependencies = [
  "subtle",
  "time",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
 ]
 
@@ -525,6 +526,48 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "ducktory-grok"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "ducktory-extension-sdk",
+ "futures-util",
+ "maud",
+ "openidconnect",
+ "rand 0.8.8",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ducktory-openai"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "ducktory-extension-sdk",
+ "futures-util",
+ "maud",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

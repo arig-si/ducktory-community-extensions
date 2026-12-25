@@ -1,0 +1,91 @@
+mod grok;
+mod image;
+mod session;
+mod settings;
+
+use std::{env, sync::Arc};
+
+use anyhow::Result;
+use ducktory_extension_sdk::{
+    Connection, Extension, Failure, GeneratedImage, HttpResult, ImageRequest, Matara, Model, Reply,
+    RpcError, router,
+};
+use openidconnect::CsrfToken;
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, sync::Mutex};
+
+use grok::Grok;
+use session::Attempt;
+
+struct Service {
+    grok: Grok,
+    connection: Connection,
+    attempt: Mutex<Option<Attempt>>,
+    /// Held while the stored session changes: each refresh token works once.
+    session: Mutex<()>,
+    sign_out_state: CsrfToken,
+}
+
+type State = Arc<Service>;
+
+impl Service {
+    fn new(extension_key: String, grok: Grok) -> Self {
+        Self {
+            grok,
+            connection: Connection::new(extension_key),
+            attempt: Mutex::default(),
+            session: Mutex::default(),
+            sign_out_state: CsrfToken::new_random(),
+        }
+    }
+
+    fn matara(&self) -> HttpResult<Arc<Matara>> {
+        self.connection.matara().ok_or_else(Failure::internal)
+    }
+}
+
+impl Extension for Service {
+    fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    fn initialize(&self) -> Value {
+        json!({
+            "hooks": [],
+            "title": "Grok",
+            "ui": {"settings": "/settings"},
+        })
+    }
+
+    fn models(&self) -> Vec<Model> {
+        image::models()
+    }
+
+    async fn generate_image(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        request: ImageRequest,
+    ) -> Result<GeneratedImage, RpcError> {
+        image::generate(&self, &matara, request).await
+    }
+
+    async fn timer_fired(self: Arc<Self>, matara: Arc<Matara>, _params: Value) -> Reply {
+        session::current(&self, &matara).await?;
+        Ok(json!({}))
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt().with_target(false).init();
+    let grok = Grok::new(grok::ISSUER, grok::API)?;
+    let state = Service::new(env::var("MATARA_EXTENSION_KEY")?, grok);
+
+    let listener = TcpListener::bind("0.0.0.0:8080").await?;
+    tracing::info!("Grok Extension listening on port 8080");
+    axum::serve(listener, router(Arc::new(state), settings::routes())).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
