@@ -31,7 +31,10 @@ use tokio::{
     task::JoinSet,
 };
 
-use crate::media::{GeneratedMedia, MediaKind, MediaModel, MediaModelDetails, MediaRequest};
+use crate::media::{
+    GeneratedMedia, MediaKind, MediaModel, MediaModelDetails, MediaModelPage, MediaModelSearch,
+    MediaRequest, matching,
+};
 
 const PROTOCOL_VERSION: i64 = 1;
 const MAX_MESSAGE_BYTES: usize = 8_000_000;
@@ -120,6 +123,25 @@ pub trait Extension: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<MediaModel>, RpcError>> + Send {
         let _ = (matara, kind);
         async { Err(RpcError::method_not_found()) }
+    }
+
+    /// Answers `mediaModel/list` from [`Extension::list_media_models`]. An Extension with many
+    /// models implements this one instead, with pages and its provider's own search.
+    fn search_media_models(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        search: MediaModelSearch,
+    ) -> impl Future<Output = Result<MediaModelPage, RpcError>> + Send {
+        async move {
+            let models = self.list_media_models(matara, search.kind).await?;
+            Ok(MediaModelPage {
+                models: match search.query {
+                    Some(query) => matching(models, &query),
+                    None => models,
+                },
+                next_cursor: None,
+            })
+        }
     }
 
     fn get_media_model(
@@ -505,19 +527,13 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
 }
 
 #[derive(Deserialize)]
-struct ListMediaModels {
-    kind: Option<MediaKind>,
-}
-
-#[derive(Deserialize)]
 struct GetMediaModel {
     model: String,
 }
 
 async fn list<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
-    let ListMediaModels { kind } = read("mediaModel/list", params)?;
-    let models = extension.list_media_models(matara, kind).await?;
-    Ok(json!({"models": models}))
+    let search = read("mediaModel/list", params)?;
+    Ok(json!(extension.search_media_models(matara, search).await?))
 }
 
 async fn get_model<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
@@ -571,7 +587,7 @@ mod tests {
         ) -> Result<Vec<MediaModel>, RpcError> {
             let models = [
                 ("painter-1", MediaKind::Image),
-                ("film-1", MediaKind::Video),
+                ("statue-1", MediaKind::ThreeD),
             ];
             Ok(models
                 .into_iter()
@@ -679,13 +695,28 @@ mod tests {
 
     #[tokio::test]
     async fn the_media_models_of_a_kind_are_listed() {
-        let (_socket, answer) = asked("mediaModel/list", json!({"kind": "video"})).await;
+        let (_socket, answer) = asked("mediaModel/list", json!({"kind": "3d"})).await;
         assert_eq!(
             answer["result"],
-            json!({"models": [{"name": "film-1", "kind": "video", "description": "For tests."}]})
+            json!({"models": [{"name": "statue-1", "kind": "3d", "description": "For tests."}]})
         );
         let (_socket, answer) = asked("mediaModel/list", json!({})).await;
         assert_eq!(answer["result"]["models"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_query_finds_media_models_by_their_words_the_best_first() {
+        let found = async |query: &str| {
+            let (_socket, answer) = asked("mediaModel/list", json!({"query": query})).await;
+            let models = answer["result"]["models"].as_array().unwrap().clone();
+            models
+                .iter()
+                .map(|model| model["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found("Statue tests").await, ["statue-1", "painter-1"]);
+        assert_eq!(found("painter").await, ["painter-1"]);
+        assert!(found("music").await.is_empty());
     }
 
     #[tokio::test]
