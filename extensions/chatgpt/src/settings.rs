@@ -80,7 +80,7 @@ fn redirect_address(base: &str) -> HttpResult<RedirectUrl> {
         .map_err(|_| Failure::internal())?;
     if !matches!(address.host_str(), Some("localhost" | "127.0.0.1")) {
         return Err(Failure::conflict(
-            "Sign-in with ChatGPT works only when Matara runs on this machine, at localhost.",
+            "Sign-in with ChatGPT works only when Ducktory runs on this machine, at localhost.",
         ));
     }
     address
