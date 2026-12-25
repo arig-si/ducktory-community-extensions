@@ -7,8 +7,8 @@ use std::{env, sync::Arc};
 
 use anyhow::Result;
 use ducktory_extension_sdk::{
-    Connection, Extension, Failure, GeneratedMedia, HttpResult, Matara, MediaKind, MediaModel,
-    MediaModelDetails, MediaRequest, Reply, RpcError, router,
+    Connection, Extension, Failure, GeneratedMedia, HttpResult, Matara, MediaModelDetails,
+    MediaModelPage, MediaModelSearch, MediaRequest, Reply, RpcError, router,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -55,12 +55,12 @@ impl Extension for Service {
         })
     }
 
-    async fn list_media_models(
+    async fn search_media_models(
         self: Arc<Self>,
         matara: Arc<Matara>,
-        kind: Option<MediaKind>,
-    ) -> Result<Vec<MediaModel>, RpcError> {
-        media::list(&self.scenario, &stored_key(&matara).await?, kind).await
+        search: MediaModelSearch,
+    ) -> Result<MediaModelPage, RpcError> {
+        media::search(&self.scenario, &stored_key(&matara).await?, search).await
     }
 
     async fn get_media_model(

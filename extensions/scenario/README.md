@@ -25,8 +25,9 @@ An agent's list has, in this order:
 1. The trained models of the key's project.
 2. The project's workflows that are ready to run.
 3. The public models Scenario features.
+4. Scenario's other public models, page by page, without the ones it calls legacy.
 
-Any other public model of Scenario works too, by its id, such as `model_bfl-flux-2-dev`. Matara lists images, videos and audio, so models that make something else, such as 3D, are not in the list and work by their id.
+A search asks Scenario's own search, and gives the account's own models and workflows before the public models. The list has models that make images, videos, audio and 3D models. The others, such as language models, work by their id.
 
 An agent asks for a model's input, which is the one Scenario describes for it, and sends it as it is. A trained model takes the input of the model it runs on, such as FLUX.1 Dev for a `flux.1-lora`.
 

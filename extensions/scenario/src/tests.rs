@@ -10,7 +10,8 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
 };
 use ducktory_extension_sdk::{
-    Extension as _, GeneratedMedia, MediaKind, MediaModel, MediaRequest, RpcError,
+    Extension as _, GeneratedMedia, MediaKind, MediaModel, MediaModelPage, MediaModelSearch,
+    MediaRequest, RpcError,
 };
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{Client, Response, redirect::Policy};
@@ -56,13 +57,14 @@ impl StandIn {
         body: Bytes,
     ) -> (StatusCode, Json<Value>) {
         assert_eq!(headers["authorization"], BASIC);
-        let body = serde_json::from_slice(&body).unwrap_or_default();
+        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
         let mut requests = self.requests.lock().unwrap();
-        requests.push((format!("{method} {uri}"), body));
+        requests.push((format!("{method} {uri}"), body.clone()));
         let mut answers = self.answers.lock().unwrap();
         // The public list has a path in common with the private one.
         let of = match uri.query() {
             Some(query) if query.starts_with("privacy=public") => "?public",
+            _ if body["public"] == true => "?public",
             _ => "",
         };
         let Some(answers) = answers.get_mut(&format!("{method} {}{of}", uri.path())) else {
@@ -212,8 +214,22 @@ impl Extension {
     }
 
     async fn list(&self, kind: Option<MediaKind>) -> Result<Vec<MediaModel>, RpcError> {
+        Ok(self.search(kind, None, None).await?.models)
+    }
+
+    async fn search(
+        &self,
+        kind: Option<MediaKind>,
+        query: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<MediaModelPage, RpcError> {
+        let search = MediaModelSearch {
+            kind,
+            query: query.map(Into::into),
+            cursor: cursor.map(Into::into),
+        };
         let matara = self.state.matara().unwrap();
-        self.state.clone().list_media_models(matara, kind).await
+        self.state.clone().search_media_models(matara, search).await
     }
 
     async fn schema(&self, model: &str) -> Result<Value, RpcError> {
@@ -455,6 +471,7 @@ async fn an_agent_finds_the_accounts_own_models_first() {
             {"name": "wflow_1", "kind": "image", "description": "Icons. The account's own workflow. Makes icons."},
             {"name": "model_image", "kind": "image", "description": "Image 1. Images from text."},
             {"name": "model_video", "kind": "video", "description": "Video 1."},
+            {"name": "model_mesh", "kind": "3d", "description": "Mesh 1."},
         ])
     );
     let next = "GET /v1/models?privacy=private&status=trained&pageSize=500&paginationToken=a%2Fb";
@@ -462,6 +479,77 @@ async fn an_agent_finds_the_accounts_own_models_first() {
     assert!(requests.iter().any(|(line, _)| line == next));
     let videos = extension.list(Some(MediaKind::Video)).await.unwrap();
     assert_eq!(videos.len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_pages_through_every_other_public_model() {
+    let extension = Extension::with_key().await;
+    let featured = json!({"models": [image_model()]});
+    extension.scenario.give("GET /v1/models?public", featured);
+    let first = extension.search(None, None, None).await.unwrap();
+    let cursor = first.next_cursor.unwrap();
+
+    let sound =
+        json!({"id": "model_dub", "name": "Dub", "capabilities": ["audio2video", "video2audio"]});
+    let mut featured = image_model();
+    featured["tags"] = json!(["sc:featured"]);
+    let hits = json!([featured, sound]);
+    extension.scenario.answer_with(
+        "POST /v1/search/models?public",
+        [
+            (StatusCode::OK, json!({"hits": hits, "totalPages": 2})),
+            (StatusCode::OK, json!({"hits": [], "totalPages": 2})),
+        ],
+    );
+    let kind = Some(MediaKind::Audio);
+    let page = extension.search(kind, None, Some(&cursor)).await.unwrap();
+    assert_eq!(
+        json!(page),
+        json!({"models": [{"name": "model_dub", "kind": "audio", "description": "Dub."}], "nextCursor": "2"})
+    );
+    let last = extension.search(kind, None, Some("2")).await.unwrap();
+    assert_eq!(last.next_cursor, None);
+    let searches = extension.scenario.started();
+    assert_eq!(
+        searches[0].1,
+        json!({
+            "public": true, "excludeLegacy": true, "page": 1, "hitsPerPage": 50,
+            "filter": "capabilities = txt2audio OR capabilities = video2audio OR capabilities = audio2audio OR type = elevenlabs-voice",
+        })
+    );
+    assert_eq!(searches[1].1["page"], 2);
+
+    let unknown = extension.search(None, None, Some("later")).await;
+    assert_eq!(
+        unknown.unwrap_err().message,
+        "There is no page with the cursor later."
+    );
+}
+
+#[tokio::test]
+async fn a_query_finds_the_accounts_own_and_scenarios_models() {
+    let extension = Extension::with_key().await;
+    let other = json!({"id": "model_other", "name": "Geese", "type": "flux.1-lora", "capabilities": ["txt2img"]});
+    let trained = json!({"models": [other, trained_model()]});
+    extension.scenario.give("GET /v1/models", trained);
+    let hits = json!({"hits": [{"id": "model_ours"}, {"id": "model_training"}], "totalPages": 1});
+    extension.scenario.give("POST /v1/search/models", hits);
+    let mut private = trained_model();
+    private["privacy"] = "private".into();
+    let hits = json!({"hits": [private, image_model()], "totalPages": 3});
+    extension
+        .scenario
+        .give("POST /v1/search/models?public", hits);
+
+    let kind = Some(MediaKind::Image);
+    let page = extension.search(kind, Some("duck "), None).await.unwrap();
+    let names: Vec<_> = page.models.iter().map(|model| &model.name).collect();
+    assert_eq!(names, ["model_ours", "model_image"]);
+    assert!(page.models[0].description.contains("a daiton duck"));
+    assert_eq!(page.next_cursor.as_deref(), Some("2"));
+    let searches = extension.scenario.started();
+    assert_eq!(searches.len(), 3);
+    assert!(searches.iter().all(|(_, search)| search["query"] == "duck"));
 }
 
 #[tokio::test]

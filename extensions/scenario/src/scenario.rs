@@ -74,6 +74,17 @@ impl Scenario {
         answer(self.request(Method::GET, path, key).query(query), key).await
     }
 
+    /// A page of what Scenario's search finds among `models` or `workflows`.
+    pub async fn search(
+        &self,
+        key: &ApiKey,
+        among: &str,
+        search: &Value,
+    ) -> Result<Value, RpcError> {
+        let request = self.request(Method::POST, &["search", among], key);
+        answer(request.json(search), key).await
+    }
+
     /// Every entry of a list that Scenario gives in pages.
     pub async fn all(
         &self,

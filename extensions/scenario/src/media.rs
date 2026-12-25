@@ -1,6 +1,6 @@
 use ducktory_extension_sdk::{
-    GeneratedMedia, Matara, MediaFile, MediaKind, MediaModel, MediaModelDetails, MediaRequest,
-    RpcError,
+    GeneratedMedia, Matara, MediaFile, MediaKind, MediaModel, MediaModelDetails, MediaModelPage,
+    MediaModelSearch, MediaRequest, RpcError,
 };
 use reqwest::Method;
 use serde_json::{Map, Value, json};
@@ -13,7 +13,7 @@ use crate::{
 /// The model that runs trained models of a type. Scenario runs none of them by itself, and only
 /// its documentation says which model does.
 const BASES: [(&str, &str); 25] = [
-    ("elevenlabs-voice", "model_elevenlabs-tts-v4"),
+    (VOICE, "model_elevenlabs-tts-v4"),
     ("flux.1-lora", "model_bfl-flux-1-dev"),
     ("flux.1-composition", "model_bfl-flux-1-dev"),
     ("flux.1-kontext-lora", "model_flux-kontext-editing"),
@@ -51,6 +51,11 @@ const BASES: [(&str, &str); 25] = [
     ("zimage-turbo-lora", "model_z-image-turbo"),
     ("zimage-de-turbo-lora", "model_z-image-turbo"),
 ];
+/// The type of an account's own voice, which has no capabilities.
+const VOICE: &str = "elevenlabs-voice";
+/// The tag of the public models Scenario features.
+const FEATURED: &str = "sc:featured";
+const PAGE_SIZE: u64 = 50;
 const WORKFLOW: &str = "wflow_";
 const RETURNS: &str = "The files Scenario made, each named after its asset id. `data` is Scenario's job, with the asset ids, the input it used and the Creative Units it cost. An asset id works as a file in another input, with any of Scenario's models.";
 
@@ -72,50 +77,182 @@ impl Runnable {
     }
 }
 
-/// The account's own models and workflows, then the public models Scenario features.
-pub(crate) async fn list(
+/// Without a query, the first page has the account's own models and workflows and the public models
+/// Scenario features, and the next ones have its other public models. With a query, each page has
+/// what Scenario's own search finds, the account's own first.
+pub(crate) async fn search(
+    scenario: &Scenario,
+    key: &ApiKey,
+    search: MediaModelSearch,
+) -> Result<MediaModelPage, RpcError> {
+    let kind = search.kind;
+    let page = match &search.cursor {
+        Some(cursor) => cursor.parse().map_err(|_| {
+            RpcError::invalid_params(format!("There is no page with the cursor {cursor}."))
+        })?,
+        None => 1,
+    };
+    match search.query.as_deref().map(str::trim) {
+        Some(query) if !query.is_empty() => matching(scenario, key, kind, query, page).await,
+        _ if search.cursor.is_none() => {
+            let featured = [("privacy", "public"), ("tags", FEATURED)];
+            let (own, featured) = tokio::join!(
+                Own::of(scenario, key),
+                scenario.all(key, "models", &featured),
+            );
+            let (own, featured) = (own?, featured?);
+            let public = featured.iter().filter_map(|model| public(model, kind));
+            Ok(MediaModelPage {
+                models: own.entries(kind).chain(public).collect(),
+                next_cursor: Some("1".into()),
+            })
+        }
+        _ => {
+            let filter = kind.map_or("privacy = public".into(), makes);
+            let body = json!({"public": true, "filter": filter});
+            let (models, more) = found(scenario, key, "models", body, page).await?;
+            let featured = |model: &Value| {
+                let tags = model["tags"].as_array();
+                tags.is_some_and(|tags| tags.iter().any(|tag| tag == FEATURED))
+            };
+            let models = models.iter().filter(|model| !featured(model));
+            Ok(MediaModelPage {
+                models: models.filter_map(|model| public(model, kind)).collect(),
+                next_cursor: more.then(|| (page + 1).to_string()),
+            })
+        }
+    }
+}
+
+async fn matching(
     scenario: &Scenario,
     key: &ApiKey,
     kind: Option<MediaKind>,
-) -> Result<Vec<MediaModel>, RpcError> {
-    let trained = [
-        ("privacy", "private"),
-        ("status", "trained"),
-        ("pageSize", "500"),
-    ];
-    let ready = [
-        ("privacy", "private"),
-        ("status", "ready"),
-        ("full", "false"),
-        ("pageSize", "100"),
-    ];
-    let featured = [("privacy", "public"), ("tags", "sc:featured")];
-    let (trained, workflows, featured) = tokio::join!(
-        scenario.all(key, "models", &trained),
-        scenario.all(key, "workflows", &ready),
-        scenario.all(key, "models", &featured),
+    query: &str,
+    page: u64,
+) -> Result<MediaModelPage, RpcError> {
+    let mut models = json!({"query": query});
+    if let Some(kind) = kind {
+        models["filter"] = makes(kind).into();
+    }
+    let mut public_models = models.clone();
+    public_models["public"] = true.into();
+    let (own, trained, workflows, others) = tokio::join!(
+        Own::of(scenario, key),
+        found(scenario, key, "models", models, page),
+        found(scenario, key, "workflows", json!({"query": query}), page),
+        found(scenario, key, "models", public_models, page),
     );
-    let trained = trained?;
-    // A key can be one that may not read workflows.
-    let workflows = workflows.unwrap_or_default();
-    let featured = featured?;
-    Ok(trained
+    let (own, (trained, more_trained), (others, more_others)) = (own?, trained?, others?);
+    let (workflows, more_workflows) = workflows.unwrap_or_default();
+    // What the search finds says too little about the account's own ones.
+    let found = trained.iter().chain(&workflows);
+    let own = found.filter_map(|found| {
+        let mut entries = own.entries(kind);
+        entries.find(|entry| found["id"] == entry.name.as_str())
+    });
+    let others = others.iter().filter_map(|model| public(model, kind));
+    Ok(MediaModelPage {
+        models: own.chain(others).collect(),
+        next_cursor: (more_trained || more_workflows || more_others)
+            .then(|| (page + 1).to_string()),
+    })
+}
+
+/// A page of what Scenario's search finds, and whether there is a next one.
+async fn found(
+    scenario: &Scenario,
+    key: &ApiKey,
+    among: &str,
+    mut search: Value,
+    page: u64,
+) -> Result<(Vec<Value>, bool), RpcError> {
+    search["page"] = page.into();
+    search["hitsPerPage"] = PAGE_SIZE.into();
+    if among == "models" {
+        search["excludeLegacy"] = true.into();
+    }
+    let mut answer = scenario.search(key, among, &search).await?;
+    let more = answer["totalPages"].as_u64().is_some_and(|all| page < all);
+    match answer["hits"].take() {
+        Value::Array(hits) => Ok((hits, more)),
+        _ => Err(RpcError::internal("Scenario's answer could not be read.")),
+    }
+}
+
+/// The filter of Scenario's search for the models that make a kind.
+fn makes(kind: MediaKind) -> String {
+    let capabilities: &[&str] = match kind {
+        MediaKind::Image => &[
+            "txt2img",
+            "img2img",
+            "video2img",
+            "controlnet",
+            "inpaint",
+            "outpaint",
+            "reference",
+        ],
+        MediaKind::Video => &["txt2video", "img2video", "video2video", "audio2video"],
+        MediaKind::Audio => &["txt2audio", "video2audio", "audio2audio"],
+        MediaKind::ThreeD => &["txt23d", "img23d", "video23d", "3d23d"],
+    };
+    let mut any: Vec<_> = capabilities
         .iter()
-        .filter_map(|model| entry(model, model_kind(model)?, "The account's own model."))
-        .chain(workflows.iter().filter_map(|workflow| {
-            entry(
-                workflow,
-                workflow_kind(workflow)?,
-                "The account's own workflow.",
-            )
-        }))
-        .chain(
-            featured
-                .iter()
-                .filter_map(|model| entry(model, model_kind(model)?, "")),
-        )
-        .filter(|model| kind.is_none_or(|kind| kind == model.kind))
-        .collect())
+        .map(|capability| format!("capabilities = {capability}"))
+        .collect();
+    if kind == MediaKind::Audio {
+        any.push(format!("type = {VOICE}"));
+    }
+    any.join(" OR ")
+}
+
+/// The account's own trained models and its workflows that are ready to run.
+struct Own {
+    trained: Vec<Value>,
+    workflows: Vec<Value>,
+}
+
+impl Own {
+    async fn of(scenario: &Scenario, key: &ApiKey) -> Result<Self, RpcError> {
+        let trained = [
+            ("privacy", "private"),
+            ("status", "trained"),
+            ("pageSize", "500"),
+        ];
+        let ready = [
+            ("privacy", "private"),
+            ("status", "ready"),
+            ("full", "false"),
+            ("pageSize", "100"),
+        ];
+        let (trained, workflows) = tokio::join!(
+            scenario.all(key, "models", &trained),
+            scenario.all(key, "workflows", &ready),
+        );
+        Ok(Self {
+            trained: trained?,
+            // A key can be one that may not read workflows.
+            workflows: workflows.unwrap_or_default(),
+        })
+    }
+
+    fn entries(&self, kind: Option<MediaKind>) -> impl Iterator<Item = MediaModel> {
+        let trained = self.trained.iter().filter_map(move |model| {
+            entry(model, model_kind(model, kind)?, "The account's own model.")
+        });
+        let workflows = self.workflows.iter().filter_map(move |workflow| {
+            let kind = workflow_kind(workflow, kind)?;
+            entry(workflow, kind, "The account's own workflow.")
+        });
+        trained.chain(workflows)
+    }
+}
+
+fn public(model: &Value, kind: Option<MediaKind>) -> Option<MediaModel> {
+    if model["privacy"] == "private" {
+        return None;
+    }
+    entry(model, model_kind(model, kind)?, "")
 }
 
 fn entry(model: &Value, kind: MediaKind, origin: &str) -> Option<MediaModel> {
@@ -143,34 +280,41 @@ fn entry(model: &Value, kind: MediaKind, origin: &str) -> Option<MediaModel> {
     })
 }
 
-/// What the model makes, from capabilities such as `txt2img` and `inpaint`. `None` for what Matara
-/// has no kind for, such as 3D.
-fn model_kind(model: &Value) -> Option<MediaKind> {
-    if model["type"] == "elevenlabs-voice" {
-        return Some(MediaKind::Audio);
-    }
-    let capabilities = model["capabilities"].as_array()?.iter();
-    capabilities
-        .filter_map(Value::as_str)
-        .find_map(|capability| {
-            let makes = capability.split_once('2').map_or("img", |(_, makes)| makes);
-            match makes.split('_').next()? {
-                "img" => Some(MediaKind::Image),
-                "video" => Some(MediaKind::Video),
-                "audio" => Some(MediaKind::Audio),
-                _ => None,
-            }
-        })
+/// What the model makes, from capabilities such as `txt2img` and `inpaint`: the wanted kind if that
+/// is one of them. `None` for what Matara has no kind for, such as text.
+fn model_kind(model: &Value, wanted: Option<MediaKind>) -> Option<MediaKind> {
+    let voice = (model["type"] == VOICE).then_some(MediaKind::Audio);
+    let capabilities = model["capabilities"].as_array().into_iter().flatten();
+    let made = capabilities.filter_map(Value::as_str).filter_map(|makes| {
+        let makes = makes.split_once('2').map_or("img", |(_, makes)| makes);
+        media_kind(makes.split('_').next()?)
+    });
+    one_of(voice.into_iter().chain(made), wanted)
 }
 
-fn workflow_kind(workflow: &Value) -> Option<MediaKind> {
-    let kinds = workflow["outputAssetKinds"].as_array()?.iter();
-    kinds.filter_map(Value::as_str).find_map(|kind| match kind {
-        "image" => Some(MediaKind::Image),
+fn workflow_kind(workflow: &Value, wanted: Option<MediaKind>) -> Option<MediaKind> {
+    let makes = workflow["outputAssetKinds"].as_array()?.iter();
+    one_of(
+        makes.filter_map(Value::as_str).filter_map(media_kind),
+        wanted,
+    )
+}
+
+fn one_of(
+    mut kinds: impl Iterator<Item = MediaKind>,
+    wanted: Option<MediaKind>,
+) -> Option<MediaKind> {
+    kinds.find(|kind| wanted.is_none_or(|wanted| wanted == *kind))
+}
+
+fn media_kind(name: &str) -> Option<MediaKind> {
+    match name {
+        "img" | "image" => Some(MediaKind::Image),
         "video" => Some(MediaKind::Video),
         "audio" => Some(MediaKind::Audio),
+        "3d" => Some(MediaKind::ThreeD),
         _ => None,
-    })
+    }
 }
 
 pub(crate) async fn find(
