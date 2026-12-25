@@ -10,18 +10,15 @@ The sign-in is [OpenAI's offer for open-source and locally hosted apps](https://
 
 The account is for this installation's one owner and must not be shared with other people: OpenAI's [Terms of Use](https://openai.com/policies/row-terms-of-use/) forbid making your account available to anyone else.
 
-The owner's browser and Matara must be on the same machine. OpenAI sends the browser back to `127.0.0.1` only, where the Extension waits for it.
+The owner's browser and Matara must be on the same machine, with Matara at `http://localhost`. OpenAI sends the browser back to `127.0.0.1` only, and Matara moves it on to its own address.
 
 ## Run and register it
 
-Run `ghcr.io/arig-si/ducktory-community-extensions:latest` with the command `ducktory-chatgpt` on a private network reachable from your Matara server. Matara connects to container port `8080`, which needs no published port. Publish the callback port on `127.0.0.1` only, under the same number: `--publish 127.0.0.1:14155:14155`.
+Run `ghcr.io/arig-si/ducktory-community-extensions:latest` with the command `ducktory-chatgpt` on a private network reachable from your Matara server. Matara connects to container port `8080`. It needs no published port and no volume.
 
 Register it as the [GitHub Extension](../github/README.md#run-and-register-it) is, with the identifier `ai.ducktory.chatgpt` and its own address, such as `ws://extension-chatgpt:8080/matara`.
 
-| Variable | Value |
-| --- | --- |
-| `MATARA_EXTENSION_KEY` | The registration response's `data.key`. |
-| `MATARA_CHATGPT_CALLBACK_PORT` | The callback port, `14155` when left out. |
+Set `MATARA_EXTENSION_KEY` to the registration response's `data.key`.
 
 ## Sign in and out
 

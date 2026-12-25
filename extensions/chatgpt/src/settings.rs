@@ -8,10 +8,10 @@ use axum::{
 };
 use ducktory_extension_sdk::{Failure, HttpResult, base_url, card, owners_only, page};
 use maud::{Html, html};
-use openidconnect::url::Url;
+use openidconnect::{RedirectUrl, url::Url};
 use serde::Deserialize;
 
-use crate::{State, session};
+use crate::{State, chatgpt, session};
 
 const CONDITIONS: &str = "This sign-in is OpenAI's offer for open-source, locally hosted apps and eligible Plus and Pro accounts. The account is for this installation's one owner and must not be shared with other people.";
 
@@ -19,6 +19,7 @@ pub(crate) fn routes() -> Router<State> {
     Router::new()
         .route("/settings", get(settings))
         .route("/connect", get(connect))
+        .route("/callback", get(callback))
         .route("/sign-out", get(confirm_sign_out))
         .route("/signed-out", get(sign_out))
         .route_layer(middleware::from_fn(owners_only))
@@ -60,17 +61,53 @@ async fn connect(
     ExtractState(state): ExtractState<State>,
     headers: HeaderMap,
 ) -> HttpResult<Redirect> {
-    let settings = Url::parse(base_url(&headers)?)
-        .and_then(|base| base.join("/settings"))
-        .map_err(|_| Failure::internal())?;
+    let redirect = redirect_address(base_url(&headers)?)?;
     let matara = state.matara()?;
     let host_id = session::host_id(&matara).await?;
     let client_id = session::account(&matara)
         .await?
         .map(|account| account.client_id);
-    let (url, attempt) = state.chatgpt.begin(&host_id, client_id, settings).await?;
+    let (url, attempt) = state.chatgpt.begin(&host_id, client_id, redirect).await?;
     *state.attempt.lock().await = Some(attempt);
     Ok(Redirect::to(url.as_str()))
+}
+
+/// OpenAI sends a browser back to `127.0.0.1` only, from where Matara moves it to its own address.
+fn redirect_address(base: &str) -> HttpResult<RedirectUrl> {
+    let mut address = Url::parse(base)
+        .and_then(|base| base.join("callback"))
+        .map_err(|_| Failure::internal())?;
+    if !matches!(address.host_str(), Some("localhost" | "127.0.0.1")) {
+        return Err(Failure::conflict(
+            "Sign-in with ChatGPT works only when Matara runs on this machine, at localhost.",
+        ));
+    }
+    address
+        .set_host(Some("127.0.0.1"))
+        .map_err(|_| Failure::internal())?;
+    Ok(RedirectUrl::from_url(address))
+}
+
+#[derive(Deserialize)]
+struct Callback {
+    state: String,
+    code: Option<String>,
+    client_id: Option<String>,
+}
+
+async fn callback(
+    ExtractState(state): ExtractState<State>,
+    Query(query): Query<Callback>,
+) -> HttpResult<Redirect> {
+    let attempt = state
+        .attempt
+        .lock()
+        .await
+        .take_if(|attempt| *attempt.state.secret() == query.state)
+        .ok_or_else(Failure::forbidden)?;
+    let code = query.code.ok_or_else(chatgpt::not_granted)?;
+    session::sign_in(&state, &*state.matara()?, attempt, code, query.client_id).await?;
+    Ok(Redirect::to("/settings"))
 }
 
 async fn confirm_sign_out(ExtractState(state): ExtractState<State>) -> Html {

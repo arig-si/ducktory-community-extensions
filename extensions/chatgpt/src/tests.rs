@@ -30,9 +30,10 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-use crate::{Service, State, callback, chatgpt::ChatGpt, settings};
+use crate::{Service, State, chatgpt::ChatGpt, settings};
 
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+const CALLBACK: &str = "http://127.0.0.1:4100/ext/chatgpt/callback";
 const CARD_TEXT: &str = "<text tone=\"muted\">This sign-in is OpenAI's offer for open-source, locally hosted apps and eligible Plus and Pro accounts. The account is for this installation's one owner and must not be shared with other people.</text>";
 
 static SIGNING_KEY: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(|| {
@@ -171,7 +172,6 @@ struct Extension {
     openai: OpenAi,
     state: State,
     address: String,
-    callback: String,
     matara: Arc<Mutex<Kept>>,
 }
 
@@ -185,12 +185,8 @@ async fn serve(router: Router) -> String {
 impl Extension {
     async fn connected_to_matara() -> Self {
         let openai = OpenAi::start().await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let chatgpt = ChatGpt::new(&openai.issuer, port).unwrap();
+        let chatgpt = ChatGpt::new(&openai.issuer).unwrap();
         let state = Arc::new(Service::new(EXTENSION_KEY.into(), chatgpt));
-        let router = callback::router(state.clone());
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let address = serve(crate::router(state.clone(), settings::routes())).await;
 
         let mut request = format!("ws://{address}/matara")
@@ -221,17 +217,23 @@ impl Extension {
             openai,
             state,
             address,
-            callback: format!("http://127.0.0.1:{port}/callback"),
             matara,
         }
     }
 
     async fn get(&self, path: &str, role: &str) -> Response {
-        client()
+        self.get_at("http://localhost:4100", path, role).await
+    }
+
+    async fn get_at(&self, matara: &str, path: &str, role: &str) -> Response {
+        Client::builder()
+            .redirect(Policy::none())
+            .build()
+            .unwrap()
             .get(format!("http://{}{path}", self.address))
             .bearer_auth(EXTENSION_KEY)
             .header("matara-user-role", role)
-            .header("matara-base-url", "https://matara.test/ext/chatgpt/")
+            .header("matara-base-url", format!("{matara}/ext/chatgpt/"))
             .send()
             .await
             .unwrap()
@@ -251,8 +253,7 @@ impl Extension {
     }
 
     async fn come_back(&self, query: &str) -> Response {
-        let url = format!("{}?{query}", self.callback);
-        client().get(url).send().await.unwrap()
+        self.get(&format!("/callback?{query}"), "owner").await
     }
 
     async fn sign_in(&self) -> Response {
@@ -279,10 +280,6 @@ impl Extension {
             .await
             .is_ok()
     }
-}
-
-fn client() -> Client {
-    Client::builder().redirect(Policy::none()).build().unwrap()
 }
 
 impl Kept {
@@ -313,7 +310,13 @@ impl Kept {
 #[tokio::test]
 async fn only_matara_and_owners_reach_the_routes() {
     let extension = Extension::connected_to_matara().await;
-    for path in ["/settings", "/connect", "/sign-out", "/signed-out"] {
+    for path in [
+        "/settings",
+        "/connect",
+        "/callback",
+        "/sign-out",
+        "/signed-out",
+    ] {
         assert_eq!(extension.get(path, "admin").await.status(), 403);
         let without_key = reqwest::get(format!("http://{}{path}", extension.address));
         assert_eq!(without_key.await.unwrap().status(), 401);
@@ -337,7 +340,7 @@ async fn an_owner_signs_in() {
     assert_eq!(json!(query["ext_agent_host_id"]), host_id);
     assert_eq!(query["client_id"], "dynamic_agent_client");
     assert_eq!(query["agent_name_hint"], "Ducktory");
-    assert_eq!(query["redirect_uri"], extension.callback);
+    assert_eq!(query["redirect_uri"], CALLBACK);
     assert_eq!(query["resource"], "https://api.openai.com/v1");
     assert_eq!(query["code_challenge_method"], "S256");
     assert_eq!(
@@ -348,12 +351,12 @@ async fn an_owner_signs_in() {
     let state = &query["state"];
     let callback = format!("code=a-code&client_id=oaiapp_1&state={state}");
     let answer = extension.come_back(&callback).await;
-    assert_eq!(answer.headers()["location"], "https://matara.test/settings");
+    assert_eq!(answer.headers()["location"], "/settings");
     assert_eq!(extension.come_back(&callback).await.status(), 403);
     let form = extension.openai.last_form();
     assert_eq!(form["client_id"], "oaiapp_1");
     assert_eq!(form["code"], "a-code");
-    assert_eq!(form["redirect_uri"], extension.callback);
+    assert_eq!(form["redirect_uri"], CALLBACK);
     assert_eq!(form["resource"], "https://api.openai.com/v1");
     assert!(form.contains_key("code_verifier"));
 
@@ -375,6 +378,13 @@ async fn an_owner_signs_in() {
              <button-link href=\"/sign-out\">Sign out</button-link></stack>"
         )
     );
+}
+
+#[tokio::test]
+async fn a_matara_on_another_machine_cannot_sign_in() {
+    let extension = Extension::connected_to_matara().await;
+    let answer = extension.get_at("https://matara.test", "/connect", "owner");
+    assert_eq!(answer.await.status(), 409);
 }
 
 #[tokio::test]
@@ -455,7 +465,7 @@ async fn an_ended_session_asks_the_same_account_to_sign_in_again() {
     let state = &extension.connect().await["state"];
     let without_client_id = format!("code=a-code&state={state}");
     let answer = extension.come_back(&without_client_id).await;
-    assert_eq!(answer.headers()["location"], "https://matara.test/settings");
+    assert_eq!(answer.headers()["location"], "/settings");
     assert!(extension.stored("session").is_some());
 }
 

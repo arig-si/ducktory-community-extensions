@@ -1,19 +1,16 @@
-mod callback;
 mod chatgpt;
 mod session;
 mod settings;
 
 use std::{env, sync::Arc};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use ducktory_extension_sdk::{Connection, Extension, Failure, HttpResult, Matara, Reply, router};
 use openidconnect::CsrfToken;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::Mutex};
 
 use chatgpt::{Attempt, ChatGpt};
-
-const DEFAULT_CALLBACK_PORT: u16 = 14155;
 
 struct Service {
     chatgpt: ChatGpt,
@@ -64,22 +61,12 @@ impl Extension for Service {
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
-    let callback_port = match env::var("MATARA_CHATGPT_CALLBACK_PORT") {
-        Ok(port) => port
-            .parse()
-            .context("invalid MATARA_CHATGPT_CALLBACK_PORT")?,
-        Err(_) => DEFAULT_CALLBACK_PORT,
-    };
-    let chatgpt = ChatGpt::new(chatgpt::ISSUER, callback_port)?;
-    let state = Arc::new(Service::new(env::var("MATARA_EXTENSION_KEY")?, chatgpt));
+    let chatgpt = ChatGpt::new(chatgpt::ISSUER)?;
+    let state = Service::new(env::var("MATARA_EXTENSION_KEY")?, chatgpt);
 
-    let extension = TcpListener::bind("0.0.0.0:8080").await?;
-    let callback = TcpListener::bind(("0.0.0.0", callback_port)).await?;
-    tracing::info!("ChatGPT Extension listening on port 8080, for the browser on {callback_port}");
-    tokio::try_join!(
-        axum::serve(extension, router(state.clone(), settings::routes())),
-        axum::serve(callback, callback::router(state)),
-    )?;
+    let listener = TcpListener::bind("0.0.0.0:8080").await?;
+    tracing::info!("ChatGPT Extension listening on port 8080");
+    axum::serve(listener, router(Arc::new(state), settings::routes())).await?;
     Ok(())
 }
 

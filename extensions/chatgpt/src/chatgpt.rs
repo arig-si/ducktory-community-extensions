@@ -75,20 +75,19 @@ type Client = CoreClient<
 pub(crate) struct ChatGpt {
     http: reqwest::Client,
     issuer: IssuerUrl,
-    redirect: RedirectUrl,
 }
 
 /// A sign-in on its way through the owner's browser.
 pub(crate) struct Attempt {
     pub state: CsrfToken,
-    pub settings: Url,
+    redirect: RedirectUrl,
     client_id: Option<String>,
     nonce: Nonce,
     verifier: PkceCodeVerifier,
 }
 
 impl ChatGpt {
-    pub fn new(issuer: &str, callback_port: u16) -> anyhow::Result<Self> {
+    pub fn new(issuer: &str) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("ducktory-chatgpt/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -98,7 +97,6 @@ impl ChatGpt {
         Ok(Self {
             http,
             issuer: IssuerUrl::new(issuer.into())?,
-            redirect: RedirectUrl::new(format!("http://127.0.0.1:{callback_port}/callback"))?,
         })
     }
 
@@ -106,11 +104,12 @@ impl ChatGpt {
         &self,
         host_id: &str,
         client_id: Option<String>,
-        settings: Url,
+        redirect: RedirectUrl,
     ) -> HttpResult<(Url, Attempt)> {
         let client = self
             .client(client_id.as_deref().unwrap_or(REGISTRATION))
-            .await?;
+            .await?
+            .set_redirect_uri(redirect.clone());
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let mut request = client
             .authorize_url(
@@ -128,7 +127,7 @@ impl ChatGpt {
         let (url, state, nonce) = request.url();
         let attempt = Attempt {
             state,
-            settings,
+            redirect,
             client_id,
             nonce,
             verifier,
@@ -147,7 +146,10 @@ impl ChatGpt {
             (Some(known), Some(other)) if known != other => return Err(another_account()),
             (known, issued) => known.or(issued).ok_or_else(upstream)?,
         };
-        let client = self.client(&client_id).await?;
+        let client = self
+            .client(&client_id)
+            .await?
+            .set_redirect_uri(attempt.redirect);
         let tokens = client
             .exchange_code(AuthorizationCode::new(code))
             .map_err(|_| upstream())?
@@ -226,10 +228,10 @@ impl ChatGpt {
 
     async fn client(&self, client_id: &str) -> HttpResult<Client> {
         let client_id = ClientId::new(client_id.into());
-        Ok(
-            CoreClient::from_provider_metadata(self.metadata().await?, client_id, None)
-                .set_redirect_uri(self.redirect.clone()),
-        )
+        let metadata = self.metadata().await?;
+        Ok(CoreClient::from_provider_metadata(
+            metadata, client_id, None,
+        ))
     }
 
     async fn metadata(&self) -> HttpResult<Metadata> {
