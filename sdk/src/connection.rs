@@ -571,7 +571,7 @@ mod tests {
         ) -> Result<Vec<MediaModel>, RpcError> {
             let models = [
                 ("painter-1", MediaKind::Image),
-                ("film-1", MediaKind::Video),
+                ("statue-1", MediaKind::ThreeD),
             ];
             Ok(models
                 .into_iter()
@@ -679,10 +679,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_media_models_of_a_kind_are_listed() {
-        let (_socket, answer) = asked("mediaModel/list", json!({"kind": "video"})).await;
+        let (_socket, answer) = asked("mediaModel/list", json!({"kind": "3d"})).await;
         assert_eq!(
             answer["result"],
-            json!({"models": [{"name": "film-1", "kind": "video", "description": "For tests."}]})
+            json!({"models": [{"name": "statue-1", "kind": "3d", "description": "For tests."}]})
         );
         let (_socket, answer) = asked("mediaModel/list", json!({})).await;
         assert_eq!(answer["result"]["models"].as_array().unwrap().len(), 2);

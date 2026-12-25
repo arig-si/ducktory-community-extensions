@@ -10,6 +10,8 @@ pub enum MediaKind {
     Image,
     Video,
     Audio,
+    #[serde(rename = "3d")]
+    ThreeD,
 }
 
 /// One entry of the answer to `mediaModel/list`.
