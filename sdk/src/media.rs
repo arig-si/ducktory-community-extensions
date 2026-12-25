@@ -43,20 +43,16 @@ pub struct MediaModelPage {
     pub next_cursor: Option<String>,
 }
 
-/// The models that have a word of the query in their name or description, those with the most
-/// words first.
-pub(crate) fn matching(mut models: Vec<MediaModel>, query: &str) -> Vec<MediaModel> {
+/// Puts the models with the most words of the query in their name or description first.
+pub(crate) fn best_first(mut models: Vec<MediaModel>, query: &str) -> Vec<MediaModel> {
     let query = query.to_lowercase();
-    let missing = |model: &MediaModel| {
+    models.sort_by_key(|model| {
         let text = format!("{} {}", model.name, model.description).to_lowercase();
         query
             .split_whitespace()
             .filter(|word| !text.contains(word))
             .count()
-    };
-    let words = query.split_whitespace().count();
-    models.retain(|model| missing(model) < words);
-    models.sort_by_key(missing);
+    });
     models
 }
 
@@ -97,7 +93,7 @@ pub struct MediaRequest {
     pub model: String,
     /// The model's own input as the agent wrote it. It fits the model's `input_schema`.
     pub input: Value,
-    /// The folder in the Workbench the files go in.
+    /// The folder in the Workbench the files go in, without a slash at the end.
     pub folder: String,
 }
 

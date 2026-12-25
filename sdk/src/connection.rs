@@ -33,7 +33,7 @@ use tokio::{
 
 use crate::media::{
     GeneratedMedia, MediaKind, MediaModel, MediaModelDetails, MediaModelPage, MediaModelSearch,
-    MediaRequest, matching,
+    MediaRequest, best_first,
 };
 
 const PROTOCOL_VERSION: i64 = 1;
@@ -141,7 +141,7 @@ pub trait Extension: Send + Sync + 'static {
             let models = self.list_media_models(matara, search.kind).await?;
             Ok(MediaModelPage {
                 models: match search.query {
-                    Some(query) => matching(models, &query),
+                    Some(query) => best_first(models, &query),
                     None => models,
                 },
                 next_cursor: None,
@@ -599,7 +599,8 @@ async fn get_model<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params:
 }
 
 async fn generate<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
-    let request: MediaRequest = read("media/generate", params)?;
+    let mut request: MediaRequest = read("media/generate", params)?;
+    request.folder = request.folder.trim_end_matches('/').into();
     let model = extension
         .clone()
         .get_media_model(matara.clone(), request.model.clone())
@@ -743,9 +744,9 @@ mod tests {
         (socket, message)
     }
 
-    async fn asked_to_generate() -> (Socket, Value) {
+    async fn asked_to_generate(folder: &str) -> (Socket, Value) {
         let params = json!({
-            "workbenchId": "wb_1", "model": "painter-1", "input": {"seed": 7}, "folder": "media/a",
+            "workbenchId": "wb_1", "model": "painter-1", "input": {"seed": 7}, "folder": folder,
         });
         asked("media/generate", params).await
     }
@@ -762,7 +763,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_query_finds_media_models_by_their_words_the_best_first() {
+    async fn a_query_orders_the_media_models_and_drops_none() {
         let found = async |query: &str| {
             let (_socket, answer) = asked("mediaModel/list", json!({"query": query})).await;
             let models = answer["result"]["models"].as_array().unwrap().clone();
@@ -772,8 +773,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(found("Statue tests").await, ["statue-1", "painter-1"]);
-        assert_eq!(found("painter").await, ["painter-1"]);
-        assert!(found("music").await.is_empty());
+        assert_eq!(found("cheapest").await, ["painter-1", "statue-1"]);
     }
 
     #[tokio::test]
@@ -785,7 +785,7 @@ mod tests {
 
     #[tokio::test]
     async fn generated_media_is_answered_once_its_file_is_written() {
-        let (mut socket, file_write) = asked_to_generate().await;
+        let (mut socket, file_write) = asked_to_generate("media/a").await;
         assert_eq!(file_write["method"], "file/write");
         assert_eq!(
             file_write["params"],
@@ -801,6 +801,12 @@ mod tests {
                 "data": {"seed": 7},
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_slash_at_the_end_of_the_folder_is_not_doubled() {
+        let (_socket, file_write) = asked_to_generate("media/a/").await;
+        assert_eq!(file_write["params"]["path"], "media/a/cat.png");
     }
 
     #[tokio::test]
@@ -820,7 +826,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_transfer_answers_with_its_reason() {
-        let (mut socket, file_write) = asked_to_generate().await;
+        let (mut socket, file_write) = asked_to_generate("media/a").await;
         socket
             .send(json!({"jsonrpc": "2.0", "id": file_write["id"], "error": {
                 "code": -32008, "message": "Transfer failed", "data": "the server answered 403",
