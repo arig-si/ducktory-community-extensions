@@ -8,9 +8,9 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
-    connect_async,
+    MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Message, client::IntoClientRequest},
 };
 
@@ -19,7 +19,8 @@ use crate::{Service, openai::OpenAi, settings};
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 const API_KEY: &str = "sk-test-key";
 
-type Requests = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
+pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Requests = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
 
 async fn serve(router: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -29,7 +30,7 @@ async fn serve(router: Router) -> String {
 }
 
 /// A stand-in for OpenAI that gives every request the same answer.
-async fn openai(status: StatusCode, answer: Value) -> (OpenAi, Requests) {
+pub(crate) async fn openai(status: StatusCode, answer: Value) -> (OpenAi, Requests) {
     let requests = Requests::default();
     let (models, images) = (requests.clone(), requests.clone());
     let image = answer.clone();
@@ -80,9 +81,9 @@ async fn card(openai: Option<OpenAi>) -> (u16, String) {
     (answer.status().as_u16(), answer.text().await.unwrap())
 }
 
-#[tokio::test]
-async fn it_introduces_itself_to_matara() {
-    let mut request = format!("ws://{}/matara", extension(None).await)
+/// A connection as Matara makes it, and the Extension's answer to `initialize`.
+pub(crate) async fn connect(openai: Option<OpenAi>) -> (Socket, Value) {
+    let mut request = format!("ws://{}/matara", extension(openai).await)
         .into_client_request()
         .unwrap();
     let bearer = format!("Bearer {EXTENSION_KEY}").parse().unwrap();
@@ -94,14 +95,35 @@ async fn it_introduces_itself_to_matara() {
         .await
         .unwrap();
     let answer = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    (socket, answer["result"].clone())
+}
+
+#[tokio::test]
+async fn it_introduces_itself_to_matara() {
+    let (_, answer) = connect(None).await;
     assert_eq!(
-        serde_json::from_str::<Value>(&answer).unwrap()["result"],
+        answer,
         json!({
             "protocolVersion": 1,
             "hooks": [],
             "title": "OpenAI",
             "ui": {"settings": "/settings"},
         })
+    );
+}
+
+#[tokio::test]
+async fn it_offers_its_models_when_it_has_a_key() {
+    let (openai, _) = openai(StatusCode::OK, json!({})).await;
+    let (_, answer) = connect(Some(openai)).await;
+    let models = answer["models"].as_array().unwrap();
+    assert_eq!(models.len(), 4);
+    assert_eq!(models[0]["name"], "gpt-image-2.6-flare");
+    assert_eq!(models[0]["output"], "image");
+    assert_eq!(
+        models[0]["parameters"]["resolution"],
+        json!(["1K", "2K", "4K"])
     );
 }
 

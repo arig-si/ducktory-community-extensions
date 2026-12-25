@@ -70,7 +70,6 @@ impl OpenAi {
     }
 
     /// Sends `request` to OpenAI's image generation and returns its answer unchanged.
-    #[allow(dead_code, reason = "agents have no tool for it yet")]
     pub async fn generate_image(&self, request: &Value) -> HttpResult<Value> {
         let response = self
             .client

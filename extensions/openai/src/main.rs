@@ -1,10 +1,13 @@
+mod image;
 mod openai;
 mod settings;
 
 use std::{env, sync::Arc};
 
 use anyhow::Result;
-use ducktory_extension_sdk::{Connection, Extension, Matara, Reply, router};
+use ducktory_extension_sdk::{
+    Connection, Extension, GeneratedImage, ImageRequest, Matara, Model, Reply, RpcError, router,
+};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -37,6 +40,26 @@ impl Extension for Service {
             "title": "OpenAI",
             "ui": {"settings": "/settings"},
         })
+    }
+
+    /// None without a key, so agents are not offered a model that cannot answer.
+    fn models(&self) -> Vec<Model> {
+        self.openai
+            .as_ref()
+            .map(|_| image::models())
+            .unwrap_or_default()
+    }
+
+    async fn generate_image(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        request: ImageRequest,
+    ) -> Result<GeneratedImage, RpcError> {
+        let openai = self
+            .openai
+            .as_ref()
+            .ok_or_else(|| RpcError::internal("No OpenAI API key is set."))?;
+        image::generate(openai, &matara, request).await
     }
 
     async fn timer_fired(self: Arc<Self>, _matara: Arc<Matara>, _params: Value) -> Reply {
