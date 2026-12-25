@@ -87,6 +87,7 @@ async fn images_land_in_the_workbench() {
         "data": [{"b64_json": PNG}, {"b64_json": PNG}],
         "output_format": "webp",
         "size": "1536x864",
+        "safety_identifier": null,
         "usage": {"total_tokens": 7},
     });
     let (stand_in, openai) = StandIn::start(StatusCode::OK, answer).await;

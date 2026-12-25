@@ -101,7 +101,7 @@ pub(crate) async fn generate(
         .as_object_mut()
         .map(std::mem::take)
         .unwrap_or_default();
-    data.retain(|name, _| !matches!(name.as_str(), "data" | "created"));
+    data.retain(|name, value| !matches!(name.as_str(), "data" | "created") && !value.is_null());
     Ok(GeneratedMedia { files, data })
 }
 
