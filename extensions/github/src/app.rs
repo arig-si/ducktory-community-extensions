@@ -76,6 +76,10 @@ pub(crate) async fn connected(state: &State, matara: &Matara) -> HttpResult<Opti
     Ok(Some(app))
 }
 
+pub(crate) fn disconnected() -> Failure {
+    Failure::conflict("Connect a GitHub App on Matara's Settings page first.")
+}
+
 pub(crate) async fn store(matara: &Matara, conversion: ManifestConversion) -> HttpResult<()> {
     matara
         .store(PRIVATE_KEY, json!(conversion.pem), true)

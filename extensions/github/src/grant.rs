@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::{
     Failure, HttpResult, State,
     app::App,
-    github::{Installation, Repository},
+    github::{Installation, Repository, upstream},
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -138,7 +138,7 @@ pub(crate) struct Credentials {
 pub(crate) async fn mint(state: &State, app: &App, grant: &Grant) -> HttpResult<Credentials> {
     tokio::time::timeout(Duration::from_secs(90), issue(state, app, grant))
         .await
-        .map_err(|_| Failure::upstream())?
+        .map_err(|_| upstream())?
 }
 
 async fn issue(state: &State, app: &App, grant: &Grant) -> HttpResult<Credentials> {
@@ -191,7 +191,7 @@ fn check_installations<'a>(
             )));
         }
         if installation.id == 0 || account.id == 0 {
-            return Err(Failure::upstream());
+            return Err(upstream());
         }
         if installation.id != first.id
             || first
@@ -279,7 +279,7 @@ fn narrow<'a>(grant: &'a Grant, available: &[Repository]) -> HttpResult<Scope<'a
                 ))
             })?;
         if !repository_ids.insert(id) {
-            return Err(Failure::upstream());
+            return Err(upstream());
         }
     }
     if repository_ids.is_empty() || grant.permissions.is_empty() {

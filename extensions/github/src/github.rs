@@ -38,6 +38,10 @@ pub(crate) fn jwt(app_id: u64, key: &EncodingKey) -> anyhow::Result<String> {
     )?)
 }
 
+pub(crate) fn upstream() -> Failure {
+    Failure::upstream("GitHub")
+}
+
 pub(crate) struct GitHub {
     client: Client,
     api: String,
@@ -114,7 +118,7 @@ impl GitHub {
                 .bearer_auth(bearer)
                 .send()
                 .await
-                .map_err(|_| Failure::upstream())?,
+                .map_err(|_| upstream())?,
         )
         .await
     }
@@ -125,7 +129,7 @@ impl GitHub {
                 .post(self.url(&["app-manifests", code, "conversions"]))
                 .send()
                 .await
-                .map_err(|_| Failure::upstream())?,
+                .map_err(|_| upstream())?,
         )
         .await
     }
@@ -138,7 +142,7 @@ impl GitHub {
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|_| Failure::upstream())?,
+                .map_err(|_| upstream())?,
         )
         .await?;
         Ok(bot.id)
@@ -156,7 +160,7 @@ impl GitHub {
             .bearer_auth(bearer)
             .send()
             .await
-            .map_err(|_| Failure::upstream())?;
+            .map_err(|_| upstream())?;
         if response.status() == StatusCode::NOT_FOUND {
             return Err(Failure::conflict(format!(
                 "Install the GitHub App and give it access to {repository}."
@@ -178,7 +182,7 @@ impl GitHub {
             .json(scope)
             .send()
             .await
-            .map_err(|_| Failure::upstream())?;
+            .map_err(|_| upstream())?;
         if matches!(
             response.status(),
             StatusCode::UNPROCESSABLE_ENTITY | StatusCode::NOT_FOUND
@@ -199,7 +203,7 @@ impl GitHub {
         ) || minted.token.trim().is_empty()
             || OffsetDateTime::parse(&minted.expires_at, &Rfc3339).is_err()
         {
-            return Err(Failure::upstream());
+            return Err(upstream());
         }
         Ok(minted)
     }
@@ -227,7 +231,7 @@ impl GitHub {
                 .json(&serde_json::json!({"permissions": {"metadata": "read"}}))
                 .send()
                 .await
-                .map_err(|_| Failure::upstream())?,
+                .map_err(|_| upstream())?,
         )
         .await?;
         self.pages(
@@ -249,7 +253,7 @@ impl GitHub {
         let mut results = Vec::new();
         for _ in 0..MAX_PAGES {
             if !visited.insert(url.clone()) {
-                return Err(Failure::upstream());
+                return Err(upstream());
             }
             let response = self
                 .client
@@ -257,17 +261,17 @@ impl GitHub {
                 .bearer_auth(bearer)
                 .send()
                 .await
-                .map_err(|_| Failure::upstream())?;
+                .map_err(|_| upstream())?;
             let response = check_status(response)?;
             let next = next_page(response.headers(), &self.api, &path)?;
-            let page = response.json().await.map_err(|_| Failure::upstream())?;
+            let page = response.json().await.map_err(|_| upstream())?;
             results.extend(items(page));
             match next {
                 Some(next) => url = next,
                 None => return Ok(results),
             }
         }
-        Err(Failure::upstream())
+        Err(upstream())
     }
 
     fn url(&self, segments: &[&str]) -> Url {
@@ -297,7 +301,7 @@ impl GitHub {
 fn next_page(headers: &header::HeaderMap, api: &str, path: &str) -> HttpResult<Option<Url>> {
     let mut next = None;
     for value in headers.get_all(header::LINK) {
-        let links = value.to_str().map_err(|_| Failure::upstream())?;
+        let links = value.to_str().map_err(|_| upstream())?;
         for link in links.split(',') {
             let mut parts = link.split(';').map(str::trim);
             let Some(target) = parts.next() else { continue };
@@ -305,7 +309,7 @@ fn next_page(headers: &header::HeaderMap, api: &str, path: &str) -> HttpResult<O
                 continue;
             }
             if next.is_some() {
-                return Err(Failure::upstream());
+                return Err(upstream());
             }
             let url = target
                 .strip_prefix('<')
@@ -318,7 +322,7 @@ fn next_page(headers: &header::HeaderMap, api: &str, path: &str) -> HttpResult<O
                         && url.password().is_none()
                         && url.fragment().is_none()
                 })
-                .ok_or_else(Failure::upstream)?;
+                .ok_or_else(upstream)?;
             next = Some(url);
         }
     }
@@ -326,10 +330,7 @@ fn next_page(headers: &header::HeaderMap, api: &str, path: &str) -> HttpResult<O
 }
 
 async fn decode<T: DeserializeOwned>(response: Response) -> HttpResult<T> {
-    check_status(response)?
-        .json()
-        .await
-        .map_err(|_| Failure::upstream())
+    check_status(response)?.json().await.map_err(|_| upstream())
 }
 
 fn check_status(response: Response) -> HttpResult<Response> {
@@ -349,7 +350,7 @@ fn check_status(response: Response) -> HttpResult<Response> {
             "GitHub is rate limiting requests. Try again later.".into(),
         ));
     }
-    Err(Failure::upstream())
+    Err(upstream())
 }
 
 #[cfg(test)]

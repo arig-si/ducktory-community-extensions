@@ -8,8 +8,8 @@ use axum::{
     response::{IntoResponse, Redirect},
     routing::get,
 };
-use ducktory_extension_sdk::{card, owners_only};
-use maud::{DOCTYPE, Html, html};
+use ducktory_extension_sdk::{base_url, card, owners_only, page};
+use maud::{Html, html};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -52,10 +52,7 @@ async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl I
 }
 
 async fn connect(ExtractState(state): ExtractState<State>, headers: HeaderMap) -> HttpResult<Html> {
-    let base = headers
-        .get("matara-base-url")
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| Failure::bad("Open this page from Matara."))?;
+    let base = base_url(&headers)?;
     let manifest = json!({
         "url": base,
         "redirect_url": format!("{base}callback"),
@@ -64,36 +61,20 @@ async fn connect(ExtractState(state): ExtractState<State>, headers: HeaderMap) -
         "default_permissions": MANIFEST_WRITES.iter().map(|name| (*name, "write")).collect::<BTreeMap<_, _>>(),
     });
     let action = format!("https://github.com/settings/apps/new?state={}", state.nonce);
-    Ok(html! {
-        (DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "GitHub Extension · Matara" }
-                style { (Html::from_already_escaped_const(include_str!("settings/connect.css"))) }
+    Ok(page(
+        "GitHub",
+        html! {
+            h2 { "Connect a GitHub App" }
+            p { "GitHub asks for the App's name and creates it. Then install it on the repositories your Stations use." }
+            form method="post" action=(action) {
+                input type="hidden" name="manifest" value=(manifest);
+                label for="organization" { "Organization, or empty for your personal account" }
+                input id="organization" autocapitalize="off" spellcheck="false" placeholder="your-organization";
+                button { "Create the App on GitHub" }
             }
-            body {
-                main {
-                    header {
-                        p.product { "Matara Extensions" }
-                        h1 { "GitHub" }
-                    }
-                    section {
-                        h2 { "Connect a GitHub App" }
-                        p { "GitHub asks for the App's name and creates it. Then install it on the repositories your Stations use." }
-                        form method="post" action=(action) {
-                            input type="hidden" name="manifest" value=(manifest);
-                            label for="organization" { "Organization, or empty for your personal account" }
-                            input id="organization" autocapitalize="off" spellcheck="false" placeholder="your-organization";
-                            button { "Create the App on GitHub" }
-                        }
-                    }
-                }
-                script { (Html::from_already_escaped_const(include_str!("settings/connect.js"))) }
-            }
-        }
-    })
+            script { (Html::from_already_escaped_const(include_str!("settings/connect.js"))) }
+        },
+    ))
 }
 
 #[derive(Deserialize)]
@@ -117,7 +98,7 @@ async fn callback(
 async fn install(ExtractState(state): ExtractState<State>) -> HttpResult<Redirect> {
     let app = app::connected(&state, &*state.matara()?)
         .await?
-        .ok_or_else(Failure::disconnected)?;
+        .ok_or_else(app::disconnected)?;
     Ok(Redirect::to(&format!(
         "https://github.com/apps/{}/installations/new",
         app.identity.slug

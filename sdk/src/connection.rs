@@ -25,6 +25,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinSet,
@@ -34,6 +35,7 @@ const PROTOCOL_VERSION: i64 = 1;
 const MAX_MESSAGE_BYTES: usize = 8_000_000;
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const STORAGE_TIMEOUT: Duration = Duration::from_secs(10);
+const TIMER_TIMEOUT: Duration = Duration::from_secs(30);
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -82,7 +84,10 @@ pub trait Extension: Send + Sync + 'static {
         self: Arc<Self>,
         matara: Arc<Matara>,
         params: Value,
-    ) -> impl Future<Output = Reply> + Send;
+    ) -> impl Future<Output = Reply> + Send {
+        let _ = (matara, params);
+        async { Ok(json!({})) }
+    }
 
     fn timer_fired(
         self: Arc<Self>,
@@ -157,6 +162,31 @@ impl Matara {
     pub async fn store(&self, key: &str, value: Value, secret: bool) -> Result<(), RpcError> {
         let params = json!({"key": key, "value": value, "secret": secret});
         self.request("storage/set", params, STORAGE_TIMEOUT).await?;
+        Ok(())
+    }
+
+    pub async fn forget(&self, key: &str) -> Result<(), RpcError> {
+        self.request("storage/delete", json!({"key": key}), STORAGE_TIMEOUT)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn create_timer(&self, at: OffsetDateTime, payload: Value) -> Result<(), RpcError> {
+        let at = at
+            .replace_nanosecond(0)
+            .ok()
+            .and_then(|at| at.format(&Rfc3339).ok())
+            .ok_or_else(|| RpcError::internal("Could not work out when the timer should fire."))?;
+        self.request(
+            "timer/create",
+            json!({"at": at, "payload": payload}),
+            TIMER_TIMEOUT,
+        )
+        .await
+        .map_err(|error| RpcError {
+            code: error.code,
+            message: format!("timer/create failed: {}", error.message),
+        })?;
         Ok(())
     }
 
