@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use ducktory_extension_sdk::{
     GeneratedMedia, Matara, MediaFile, MediaKind, MediaModel, MediaModelDetails, MediaRequest,
     RpcError,
@@ -32,12 +30,6 @@ const MODELS: [(&str, &str); 4] = [
 /// models take, `null` for a left-out value, what identifies an end user, and streaming.
 const INPUT_SCHEMA: &str = include_str!("image/input.json");
 const RETURNS: &str = "One image file for each of `n`, in `output_format`. `data` has the size, quality, background and format OpenAI used, and the tokens it counted.";
-
-/// Base64 characters in one message to Matara, which takes 8 MB. A multiple of 4, so each part
-/// decodes on its own.
-const PART: usize = 6_000_000;
-const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
-const ANSWER_MARGIN: Duration = Duration::from_secs(10);
 
 pub(crate) fn models(kind: Option<MediaKind>) -> Vec<MediaModel> {
     if kind.is_some_and(|kind| kind != MediaKind::Image) {
@@ -88,7 +80,9 @@ pub(crate) async fn generate(
         // The agent may name the same folder again.
         let id = Uuid::new_v4().simple().to_string();
         let path = format!("{}/image-{}.{format}", request.folder, &id[..8]);
-        write(matara, &request.workbench_id, &path, data).await?;
+        matara
+            .write_data(&request.workbench_id, &path, data)
+            .await?;
         files.push(MediaFile {
             path,
             media_type: media_type.clone(),
@@ -107,53 +101,6 @@ pub(crate) async fn generate(
 
 fn no_image() -> RpcError {
     RpcError::internal("OpenAI answered without image data.")
-}
-
-async fn write(
-    matara: &Matara,
-    workbench_id: &str,
-    path: &str,
-    data: &str,
-) -> Result<(), RpcError> {
-    let mut script = r#"mkdir -p -- "$(dirname -- "$1")" && base64 -d > "$1.part""#;
-    let mut rest = data;
-    while !rest.is_empty() {
-        let (part, after) = rest
-            .split_at_checked(PART.min(rest.len()))
-            .ok_or_else(|| RpcError::internal("OpenAI answered with unreadable image data."))?;
-        exec(matara, workbench_id, script, path, part).await?;
-        script = r#"base64 -d >> "$1.part""#;
-        rest = after;
-    }
-    exec(matara, workbench_id, r#"mv -f -- "$1.part" "$1""#, path, "").await
-}
-
-async fn exec(
-    matara: &Matara,
-    workbench_id: &str,
-    script: &str,
-    path: &str,
-    stdin: &str,
-) -> Result<(), RpcError> {
-    let params = json!({
-        "workbenchId": workbench_id,
-        "command": ["sh", "-c", script, "sh", path],
-        "stdin": stdin,
-        "timeoutMs": EXEC_TIMEOUT.as_millis() as u64,
-    });
-    let failed = |reason: &str| format!("Could not write the image into the Workbench: {reason}");
-    let answer = matara
-        .request("workbench/exec", params, EXEC_TIMEOUT + ANSWER_MARGIN)
-        .await
-        .map_err(|error| RpcError {
-            code: error.code,
-            message: failed(&error.message),
-        })?;
-    if answer["exitCode"] != 0 {
-        let stderr = answer["stderr"].as_str().unwrap_or_default();
-        return Err(RpcError::internal(failed(stderr.trim())));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
