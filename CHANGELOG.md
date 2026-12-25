@@ -6,7 +6,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Changed
 
-- The pages that Extensions serve themselves look like the Settings page and say Ducktory.
+- The pages that Extensions serve themselves look like the Settings page and say Ducktory. (#4)
 
 ### Added
 
