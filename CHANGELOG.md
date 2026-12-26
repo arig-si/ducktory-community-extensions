@@ -6,6 +6,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Changed
 
+- Sign-in with ChatGPT works when a local proxy serves Ducktory over HTTPS: set `MATARA_LOCAL_PORT` to the port where Ducktory itself answers on `127.0.0.1`. (#17)
 - Sign-in with ChatGPT works at any local address of Ducktory, such as `<name>.localhost`. (#10)
 - The pages that Extensions serve themselves look like the Settings page and say Ducktory. (#4)
 - **Sign out** on the ChatGPT card signs out at once and returns to the Settings page. (#4)
