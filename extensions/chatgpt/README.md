@@ -20,6 +20,8 @@ Register it as the [GitHub Extension](../github/README.md#run-and-register-it) i
 
 Set `MATARA_EXTENSION_KEY` to the registration response's `data.key`.
 
+Set `MATARA_LOCAL_PORT` to the port where Matara answers on `http://127.0.0.1`. OpenAI sends the browser back there. The Extension does not start without it.
+
 ## Sign in and out
 
 As an Owner, open **Settings** in Matara and choose **Sign in with ChatGPT** on the ChatGPT card. Approve Ducktory at OpenAI, with permission to use your plan. The browser comes back to the Settings page, where the card shows the account.

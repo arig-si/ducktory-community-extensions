@@ -209,7 +209,7 @@ impl Extension {
     async fn connected_to_matara() -> Self {
         let openai = OpenAi::start().await;
         let chatgpt = ChatGpt::new(&openai.issuer, &format!("{}/v1", openai.issuer)).unwrap();
-        let state = Arc::new(Service::new(EXTENSION_KEY.into(), chatgpt));
+        let state = Arc::new(Service::new(EXTENSION_KEY.into(), chatgpt, 4100));
         let address = serve(crate::router(state.clone(), crate::routes())).await;
 
         let mut request = format!("ws://{address}/matara")
@@ -252,10 +252,7 @@ impl Extension {
             .get(format!("http://{}{path}", self.address))
             .bearer_auth(EXTENSION_KEY)
             .header("matara-user-role", role)
-            .header(
-                "matara-base-url",
-                "http://gantt.localhost:4100/ext/chatgpt/",
-            )
+            .header("matara-base-url", "https://ducktory.localhost/ext/chatgpt/")
             .send()
             .await
             .unwrap()
