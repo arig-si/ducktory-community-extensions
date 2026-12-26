@@ -30,7 +30,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-use crate::{Service, State, chatgpt::ChatGpt};
+use crate::{Service, State, chatgpt::ChatGpt, settings::redirect_address};
 
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 const RETURN: &str = "http://127.0.0.1:4100/ext/chatgpt/return";
@@ -209,7 +209,7 @@ impl Extension {
     async fn connected_to_matara() -> Self {
         let openai = OpenAi::start().await;
         let chatgpt = ChatGpt::new(&openai.issuer, &format!("{}/v1", openai.issuer)).unwrap();
-        let state = Arc::new(Service::new(EXTENSION_KEY.into(), chatgpt));
+        let state = Arc::new(Service::new(EXTENSION_KEY.into(), chatgpt, None));
         let address = serve(crate::router(state.clone(), crate::routes())).await;
 
         let mut request = format!("ws://{address}/matara")
@@ -395,6 +395,12 @@ async fn an_owner_signs_in() {
             extension.state.sign_out_state.secret()
         )
     );
+}
+
+#[test]
+fn openai_returns_to_the_local_port_behind_a_proxy() {
+    let address = redirect_address("https://gantt.localhost/ext/chatgpt/", Some(4100));
+    assert_eq!(address.ok().unwrap().as_str(), RETURN);
 }
 
 #[tokio::test]

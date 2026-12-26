@@ -16,6 +16,7 @@ use chatgpt::{Attempt, ChatGpt};
 
 struct Service {
     chatgpt: ChatGpt,
+    local_port: Option<u16>,
     connection: Connection,
     attempt: Mutex<Option<Attempt>>,
     /// Held while the stored session changes: each refresh token works once.
@@ -27,9 +28,10 @@ struct Service {
 type State = Arc<Service>;
 
 impl Service {
-    fn new(extension_key: String, chatgpt: ChatGpt) -> Self {
+    fn new(extension_key: String, chatgpt: ChatGpt, local_port: Option<u16>) -> Self {
         Self {
             chatgpt,
+            local_port,
             inference_secret: extension_key.clone().into_bytes(),
             connection: Connection::new(extension_key),
             attempt: Mutex::default(),
@@ -81,7 +83,11 @@ async fn main() -> Result<()> {
         &env::var("OPENAI_ISSUER").unwrap_or(chatgpt::ISSUER.into()),
         &env::var("OPENAI_API").unwrap_or(chatgpt::API.into()),
     )?;
-    let state = Service::new(env::var("MATARA_EXTENSION_KEY")?, chatgpt);
+    let local_port = env::var("MATARA_LOCAL_PORT")
+        .ok()
+        .map(|port| port.parse())
+        .transpose()?;
+    let state = Service::new(env::var("MATARA_EXTENSION_KEY")?, chatgpt, local_port);
 
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
     tracing::info!("ChatGPT Extension listening on port 8080");

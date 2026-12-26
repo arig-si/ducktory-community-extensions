@@ -63,7 +63,7 @@ async fn connect(
     ExtractState(state): ExtractState<State>,
     headers: HeaderMap,
 ) -> HttpResult<Redirect> {
-    let redirect = redirect_address(base_url(&headers)?)?;
+    let redirect = redirect_address(base_url(&headers)?, state.local_port)?;
     let matara = state.matara()?;
     let host_id = session::host_id(&matara).await?;
     let client_id = session::account(&matara)
@@ -75,13 +75,19 @@ async fn connect(
 }
 
 /// OpenAI sends a browser back to `127.0.0.1` only, where the owner is not signed in to Matara.
-fn redirect_address(base: &str) -> HttpResult<RedirectUrl> {
+pub(crate) fn redirect_address(base: &str, local_port: Option<u16>) -> HttpResult<RedirectUrl> {
     let mut address = Url::parse(base)
         .and_then(|base| base.join("return"))
         .map_err(|_| Failure::internal())?;
     address
         .set_host(Some("127.0.0.1"))
         .map_err(|_| Failure::internal())?;
+    if local_port.is_some() {
+        address
+            .set_scheme("http")
+            .and_then(|()| address.set_port(local_port))
+            .map_err(|()| Failure::internal())?;
+    }
     Ok(RedirectUrl::from_url(address))
 }
 
