@@ -5,7 +5,7 @@ mod settings;
 
 use std::{env, sync::Arc};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::Router;
 use ducktory_extension_sdk::{Connection, Extension, Failure, HttpResult, Matara, Reply, router};
 use openidconnect::CsrfToken;
@@ -16,7 +16,7 @@ use chatgpt::{Attempt, ChatGpt};
 
 struct Service {
     chatgpt: ChatGpt,
-    local_port: Option<u16>,
+    local_port: u16,
     connection: Connection,
     attempt: Mutex<Option<Attempt>>,
     /// Held while the stored session changes: each refresh token works once.
@@ -28,7 +28,7 @@ struct Service {
 type State = Arc<Service>;
 
 impl Service {
-    fn new(extension_key: String, chatgpt: ChatGpt, local_port: Option<u16>) -> Self {
+    fn new(extension_key: String, chatgpt: ChatGpt, local_port: u16) -> Self {
         Self {
             chatgpt,
             local_port,
@@ -84,9 +84,9 @@ async fn main() -> Result<()> {
         &env::var("OPENAI_API").unwrap_or(chatgpt::API.into()),
     )?;
     let local_port = env::var("MATARA_LOCAL_PORT")
-        .ok()
-        .map(|port| port.parse())
-        .transpose()?;
+        .context("MATARA_LOCAL_PORT is missing")?
+        .parse()
+        .context("MATARA_LOCAL_PORT is not a port")?;
     let state = Service::new(env::var("MATARA_EXTENSION_KEY")?, chatgpt, local_port);
 
     let listener = TcpListener::bind("0.0.0.0:8080").await?;

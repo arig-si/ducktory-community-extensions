@@ -74,21 +74,14 @@ async fn connect(
     Ok(Redirect::to(url.as_str()))
 }
 
-/// OpenAI sends a browser back to `127.0.0.1` only, where the owner is not signed in to Matara.
-pub(crate) fn redirect_address(base: &str, local_port: Option<u16>) -> HttpResult<RedirectUrl> {
-    let mut address = Url::parse(base)
-        .and_then(|base| base.join("return"))
-        .map_err(|_| Failure::internal())?;
-    address
-        .set_host(Some("127.0.0.1"))
-        .map_err(|_| Failure::internal())?;
-    if local_port.is_some() {
-        address
-            .set_scheme("http")
-            .and_then(|()| address.set_port(local_port))
-            .map_err(|()| Failure::internal())?;
-    }
-    Ok(RedirectUrl::from_url(address))
+/// OpenAI sends a browser back to `127.0.0.1` over HTTP only, where the owner is not signed in to Matara.
+fn redirect_address(base: &str, local_port: u16) -> HttpResult<RedirectUrl> {
+    let base = Url::parse(base).map_err(|_| Failure::internal())?;
+    RedirectUrl::new(format!(
+        "http://127.0.0.1:{local_port}{}return",
+        base.path()
+    ))
+    .map_err(|_| Failure::internal())
 }
 
 /// Moves the browser on to the address where the owner is signed in.
