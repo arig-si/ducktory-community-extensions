@@ -8,6 +8,7 @@ use serde_json::Value;
 pub(crate) const API: &str = "https://api.openai.com/v1";
 /// OpenAI documents up to two minutes for a complex prompt. Matara waits 10 minutes in all.
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(9 * 60);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 pub(crate) struct OpenAi {
     client: Client,
@@ -62,6 +63,23 @@ impl OpenAi {
         }
     }
 
+    /// Sends `request` to OpenAI's Responses API and returns its answer unchanged.
+    pub async fn respond(&self, key: &str, request: &Value) -> HttpResult<Value> {
+        let response = self
+            .client
+            .post(format!("{}/responses", self.api))
+            .bearer_auth(key)
+            .timeout(SEARCH_TIMEOUT)
+            .json(request)
+            .send()
+            .await
+            .map_err(|_| upstream())?;
+        if response.status().is_success() {
+            return response.json().await.map_err(|_| upstream());
+        }
+        Err(refused(response, "OpenAI did not search").await)
+    }
+
     /// Sends `request` to OpenAI's image generation and returns its answer unchanged.
     pub async fn generate_image(&self, key: &str, request: &Value) -> HttpResult<Value> {
         let response = self
@@ -77,17 +95,21 @@ impl OpenAi {
         if status.is_success() {
             return response.json().await.map_err(|_| upstream());
         }
-        let ErrorDetails { code, message } = error(response).await;
-        let code = code.unwrap_or(status.to_string());
-        tracing::warn!("OpenAI generated no image: {code}");
-        // OpenAI's message about a wrong key repeats a part of that key.
-        let reason = message
-            .filter(|_| status != StatusCode::UNAUTHORIZED)
-            .unwrap_or(code);
-        Err(Failure::conflict(format!(
-            "OpenAI generated no image: {reason}"
-        )))
+        Err(refused(response, "OpenAI generated no image").await)
     }
+}
+
+/// OpenAI's refusal, in its own words unless they would repeat a part of the key.
+async fn refused(response: Response, what: &str) -> Failure {
+    let status = response.status();
+    let ErrorDetails { code, message } = error(response).await;
+    let code = code.unwrap_or(status.to_string());
+    tracing::warn!("{what}: {code}");
+    // OpenAI's message about a wrong key repeats a part of that key.
+    let reason = message
+        .filter(|_| status != StatusCode::UNAUTHORIZED)
+        .unwrap_or(code);
+    Failure::conflict(format!("{what}: {reason}"))
 }
 
 async fn error(response: Response) -> ErrorDetails {

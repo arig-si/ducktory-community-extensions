@@ -1,6 +1,7 @@
 mod image;
 mod openai;
 mod settings;
+mod web;
 
 use std::{env, sync::Arc};
 
