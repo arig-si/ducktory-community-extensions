@@ -1,5 +1,6 @@
 mod chatgpt;
 mod inference;
+mod search;
 mod session;
 mod settings;
 
