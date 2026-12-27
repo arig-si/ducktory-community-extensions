@@ -31,14 +31,18 @@ xAI puts a result at an address that works for a short time. The Workbench's pro
 
 ## Web search
 
-While an account is signed in, it offers two web providers, which search and do not fetch pages. xAI searches with its newest model on the subscription and writes an answer.
+While an account is signed in, it offers the web provider `grok`, which searches and does not fetch pages. xAI searches the web with its newest model on the subscription and writes an answer. The agent gets that text and the pages it came from, the cited ones first. xAI gives no page titles or snippets, so a result's title is mostly its address.
 
-| Web provider | Searches | Results |
-| --- | --- | --- |
-| `grok` | The web | The pages the answer came from, the cited ones first |
-| `x` | Posts on X | The posts the answer came from, the cited ones first |
+## X search
 
-xAI gives no titles or snippets, so a result's title is mostly its address, and a post's text and author are only in the answer.
+While an account is signed in, it offers agents the tool `x_search`, which they see as `grok__x_search`. xAI searches the posts on X with its newest model on the subscription. The agent gets the written answer and the addresses of the posts it came from.
+
+| Argument | |
+| --- | --- |
+| `query` | What to look up |
+| `allowed_x_handles` | Only posts from these handles, at most 20 |
+| `excluded_x_handles` | No posts from these handles, at most 20; not together with `allowed_x_handles` |
+| `from_date`, `to_date` | The dates to search, as `YYYY-MM-DD` |
 
 ## Sign in and out
 

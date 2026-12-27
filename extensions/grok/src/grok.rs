@@ -256,18 +256,18 @@ impl Grok {
     }
 
     /// xAI's answer to `query`, written after it has searched with `tool` itself.
-    pub async fn web_search(
+    pub async fn search(
         &self,
         session: &Session,
         model: &str,
-        tool: &str,
+        tool: Value,
         query: &str,
     ) -> Result<Value, RpcError> {
         let request = self.http.post(format!("{}/responses", self.api));
         let body = json!({
             "model": model,
             "input": [{"role": "user", "content": query}],
-            "tools": [{"type": tool}],
+            "tools": [tool],
             "store": false,
         });
         answer(request.timeout(SEARCH_TIMEOUT).json(&body), session).await
