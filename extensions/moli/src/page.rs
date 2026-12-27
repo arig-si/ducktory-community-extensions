@@ -8,7 +8,9 @@ use url::Url;
 use crate::moli::Rendered;
 
 /// The longest text answered in the message. A longer one goes into a file in the Workbench.
-pub(crate) const LONGEST_ANSWERED: usize = 30_000;
+/// The Ducktory Harness shows its agent only the start and end of a tool result over 1,500
+/// tokens, which it counts as 6,000 characters, the title and JSON escaping included.
+pub(crate) const LONGEST_ANSWERED: usize = 4_000;
 
 pub(crate) async fn answer(
     matara: &Matara,

@@ -4,6 +4,10 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ## [Unreleased]
 
+### Fixed
+
+- Put a web page over 4,000 bytes into a file, so agents read all of it (#26)
+
 ### Changed
 
 - **Upgrading:** the ChatGPT Extension needs `MATARA_LOCAL_PORT`, the port where Ducktory answers on `http://127.0.0.1`. Its sign-in now works at any address of Ducktory, HTTPS included. (#17)
