@@ -677,6 +677,7 @@ mod tests {
 
     use super::*;
     use crate::media::MediaFile;
+    use crate::web::{WebPageContent, WebSearchResult};
 
     struct Painter(Connection);
 
@@ -686,7 +687,7 @@ mod tests {
         }
 
         fn initialize(&self) -> Value {
-            json!({"hooks": [], "mediaModels": true})
+            json!({"hooks": [], "mediaModels": true, "webProviders": true})
         }
 
         async fn list_media_models(
@@ -743,6 +744,57 @@ mod tests {
                     media_type: "image/png".into(),
                 }],
                 data: Map::from_iter([("seed".into(), request.input["seed"].clone())]),
+            })
+        }
+
+        async fn list_web_providers(
+            self: Arc<Self>,
+            _matara: Arc<Matara>,
+        ) -> Result<Vec<WebProvider>, RpcError> {
+            Ok(vec![WebProvider {
+                name: "gallery".into(),
+                search: true,
+                fetch: true,
+            }])
+        }
+
+        async fn search_web(
+            self: Arc<Self>,
+            _matara: Arc<Matara>,
+            search: WebSearch,
+        ) -> Result<WebSearchResults, RpcError> {
+            if search.query.is_empty() {
+                return Err(RpcError::invalid_params("Say what to look for."));
+            }
+            Ok(WebSearchResults {
+                results: (1..=search.limit)
+                    .map(|number| WebSearchResult {
+                        title: format!("{} {number}", search.query),
+                        url: format!("https://gallery.example/{number}"),
+                        snippet: format!("Found by {}.", search.provider),
+                    })
+                    .collect(),
+                answer: search.query.ends_with('?').then(|| "Yes.".into()),
+            })
+        }
+
+        async fn fetch_web_page(
+            self: Arc<Self>,
+            matara: Arc<Matara>,
+            fetch: WebFetch,
+        ) -> Result<WebPage, RpcError> {
+            let content = if fetch.url.ends_with("/long") {
+                let path = "pages/long.md";
+                matara
+                    .write_data(&fetch.workbench_id, path, "TG9uZy4=")
+                    .await?;
+                WebPageContent::Path(path.into())
+            } else {
+                WebPageContent::Text("Short.".into())
+            };
+            Ok(WebPage {
+                title: "Cats".into(),
+                content,
             })
         }
 
@@ -886,6 +938,59 @@ mod tests {
         assert_eq!(
             socket.receive().await["error"],
             json!({"code": -32008, "message": "Transfer failed: the server answered 403"})
+        );
+    }
+
+    #[tokio::test]
+    async fn the_web_providers_are_listed() {
+        let (_socket, answer) = asked("webProvider/list", json!({})).await;
+        assert_eq!(
+            answer["result"],
+            json!({"providers": [{"name": "gallery", "search": true, "fetch": true}]})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_web_search_gives_results_and_an_answer_when_there_is_one() {
+        let search = async |query: &str| {
+            let params = json!({"query": query, "limit": 1, "provider": "gallery"});
+            asked("web/search", params).await.1
+        };
+        assert_eq!(
+            search("cats").await["result"],
+            json!({"results": [{
+                "title": "cats 1", "url": "https://gallery.example/1", "snippet": "Found by gallery.",
+            }]})
+        );
+        assert_eq!(search("cats?").await["result"]["answer"], "Yes.");
+        assert_eq!(
+            search("").await["error"],
+            json!({"code": INVALID_PARAMS, "message": "Say what to look for."})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_web_page_is_its_text_or_the_path_of_its_file() {
+        let fetch = async |url: &str| {
+            let params = json!({"workbenchId": "wb_1", "url": url, "provider": "gallery"});
+            asked("web/fetch", params).await
+        };
+        let (_socket, answer) = fetch("https://gallery.example/short").await;
+        assert_eq!(answer["result"], json!({"title": "Cats", "text": "Short."}));
+
+        let (mut socket, mut message) = fetch("https://gallery.example/long").await;
+        while message["method"] == "workbench/exec" {
+            assert_eq!(message["params"]["workbenchId"], "wb_1");
+            socket
+                .send(json!({"jsonrpc": "2.0", "id": message["id"], "result": {
+                    "exitCode": 0, "stdout": "", "stderr": "", "truncated": false,
+                }}))
+                .await;
+            message = socket.receive().await;
+        }
+        assert_eq!(
+            message["result"],
+            json!({"title": "Cats", "path": "pages/long.md"})
         );
     }
 
