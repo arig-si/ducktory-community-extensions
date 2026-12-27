@@ -13,7 +13,9 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Added
 
-- Let agents search X with a Grok subscription (#23)
+- Let agents search X with the `x_search` tool of the Grok Extension (#23)
+- Let an Extension bring its own tools to agents (#27)
+- Let agents read web pages with the Moli Extension (#24)
 - Agents can search the web with OpenAI: the OpenAI Extension offers the web search provider `openai` once an Owner adds its API key. (#22)
 - Let agents search the web with the ChatGPT plan (#21)
 - Agents can search the web with a Grok subscription: the Grok Extension offers the web provider `grok`, which answers with xAI's text and the pages it came from. (#20)

@@ -2,6 +2,7 @@ mod connection;
 mod failure;
 mod media;
 mod settings;
+mod tool;
 mod web;
 
 pub use connection::{
@@ -14,6 +15,7 @@ pub use media::{
     MediaModelSearch, MediaRequest,
 };
 pub use settings::{base_url, card, owners_only, page};
+pub use tool::{Tool, ToolCall};
 pub use web::{
     WebFetch, WebPage, WebPageContent, WebProvider, WebSearch, WebSearchResult, WebSearchResults,
 };
