@@ -7,6 +7,7 @@ use axum::{
     Form, Json, Router,
     extract::Path,
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
     routing::{get, post},
 };
 use ducktory_extension_sdk::{Extension as _, GeneratedMedia, MediaKind, MediaRequest, RpcError};
@@ -63,6 +64,7 @@ struct XAi {
     video: Arc<Mutex<VecDeque<(StatusCode, Value)>>>,
     media_requests: Arc<Mutex<Vec<(String, Value)>>>,
     model_calls: Arc<Mutex<Vec<Value>>>,
+    search: Arc<Mutex<(StatusCode, Value)>>,
     /// How many of the next requests for the model list fail.
     lists_failing: Arc<Mutex<u8>>,
     forms: Forms,
@@ -88,6 +90,7 @@ impl XAi {
             video: Arc::default(),
             media_requests: Arc::default(),
             model_calls: Arc::default(),
+            search: Arc::new(Mutex::new((StatusCode::OK, searched()))),
             lists_failing: Arc::default(),
             forms: Forms::default(),
         };
@@ -161,8 +164,13 @@ impl XAi {
                 post(
                     move |headers: HeaderMap, Json(body): Json<Value>| async move {
                         assert_eq!(headers["authorization"], "Bearer access-1");
+                        let searches = body["tools"][0]["type"] == "web_search";
                         chat.model_calls.lock().unwrap().push(body);
-                        ([("content-type", "text/event-stream")], "data: {}\n\n")
+                        if searches {
+                            let (status, answer) = chat.search.lock().unwrap().clone();
+                            return (status, Json(answer)).into_response();
+                        }
+                        ([("content-type", "text/event-stream")], "data: {}\n\n").into_response()
                     },
                 ),
             )
@@ -257,6 +265,25 @@ impl XAi {
     fn last_form(&self) -> HashMap<String, String> {
         self.forms.lock().unwrap().last().unwrap().clone()
     }
+}
+
+fn searched() -> Value {
+    let cited = |url, title| json!({"type": "url_citation", "url": url, "title": title, "start_index": 0, "end_index": 1});
+    json!({
+        "output": [
+            {"type": "web_search_call", "status": "completed"},
+            {"type": "message", "content": [{
+                "type": "output_text",
+                "text": "Ducks swim.[[1]](https://ducks.test/swim)",
+                "annotations": [
+                    cited("https://ducks.test/swim", "1"),
+                    cited("https://ducks.test/fly", "How ducks fly"),
+                    cited("https://ducks.test/swim", "1"),
+                ],
+            }]},
+        ],
+        "citations": ["https://ducks.test/fly", "https://ducks.test/eat", "https://ducks.test/nest"],
+    })
 }
 
 #[derive(Default)]
@@ -382,6 +409,11 @@ impl Extension {
         .unwrap();
         let matara = self.state.matara().unwrap();
         self.state.clone().generate_media(matara, request).await
+    }
+
+    async fn search(&self, query: &str, limit: usize) -> Result<Value, RpcError> {
+        let matara = self.state.matara().unwrap();
+        crate::web::search(&self.state, &matara, query, limit).await
     }
 
     async fn get_inference(&self, params: Value) -> ducktory_extension_sdk::Reply {
@@ -858,4 +890,57 @@ async fn a_work_item_gets_a_model_and_a_key_of_its_own() {
     extension.matara.lock().unwrap().work_item_ended = true;
     assert_eq!(extension.call_model(key, &body).await.status(), 401);
     assert_eq!(*extension.xai.model_calls.lock().unwrap(), [body]);
+}
+
+#[tokio::test]
+async fn a_search_gives_xais_answer_and_its_sources() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    let found = extension.search("Do ducks swim?", 3).await.unwrap();
+    assert_eq!(
+        found,
+        json!({
+            "answer": "Ducks swim.[[1]](https://ducks.test/swim)",
+            "results": [
+                {"title": "https://ducks.test/swim", "url": "https://ducks.test/swim", "snippet": ""},
+                {"title": "How ducks fly", "url": "https://ducks.test/fly", "snippet": ""},
+                {"title": "https://ducks.test/eat", "url": "https://ducks.test/eat", "snippet": ""},
+            ],
+        })
+    );
+    assert_eq!(
+        *extension.xai.model_calls.lock().unwrap(),
+        [json!({
+            "model": "grok-4.7",
+            "input": [{"role": "user", "content": "Do ducks swim?"}],
+            "tools": [{"type": "web_search"}],
+            "store": false,
+        })]
+    );
+}
+
+#[tokio::test]
+async fn an_agent_reads_why_there_is_no_search() {
+    let extension = Extension::connected_to_matara().await;
+    let unsigned = extension.search("ducks", 5).await.unwrap_err();
+    assert!(unsigned.message.starts_with("Not signed in to Grok."));
+    assert!(extension.xai.model_calls.lock().unwrap().is_empty());
+
+    extension.sign_in().await;
+    for (status, answer, message) in [
+        (
+            StatusCode::FORBIDDEN,
+            json!({"code": "permission-denied", "error": "Web search is not part of this plan."}),
+            "xAI refused (403 Forbidden): Web search is not part of this plan.",
+        ),
+        (
+            StatusCode::OK,
+            json!({"output": []}),
+            "xAI answered without a text or a source.",
+        ),
+    ] {
+        *extension.xai.search.lock().unwrap() = (status, answer);
+        let refused = extension.search("ducks", 5).await.unwrap_err();
+        assert_eq!(refused.message, message);
+    }
 }

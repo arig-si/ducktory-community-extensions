@@ -4,6 +4,7 @@ mod media;
 mod models;
 mod session;
 mod settings;
+mod web;
 
 use std::{env, sync::Arc};
 
