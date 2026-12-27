@@ -255,18 +255,19 @@ impl Grok {
             .map_err(|_| upstream())
     }
 
-    /// xAI's answer to `query`, written after it has searched the web itself.
+    /// xAI's answer to `query`, written after it has searched with `tool` itself.
     pub async fn web_search(
         &self,
         session: &Session,
         model: &str,
+        tool: &str,
         query: &str,
     ) -> Result<Value, RpcError> {
         let request = self.http.post(format!("{}/responses", self.api));
         let body = json!({
             "model": model,
             "input": [{"role": "user", "content": query}],
-            "tools": [{"type": "web_search"}],
+            "tools": [{"type": tool}],
             "store": false,
         });
         answer(request.timeout(SEARCH_TIMEOUT).json(&body), session).await

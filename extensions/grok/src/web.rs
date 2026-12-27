@@ -7,7 +7,25 @@ use serde_json::Value;
 
 use crate::{Service, session};
 
-const PROVIDER: &str = "grok";
+struct Provider {
+    name: &'static str,
+    tool: &'static str,
+    is_result: fn(&str) -> bool,
+}
+
+const PROVIDERS: [Provider; 2] = [
+    Provider {
+        name: "grok",
+        tool: "web_search",
+        is_result: |_| true,
+    },
+    // X search also cites the profiles of the users it looked at.
+    Provider {
+        name: "x",
+        tool: "x_search",
+        is_result: |url| url.contains("/status/"),
+    },
+];
 
 /// Offered only while somebody is signed in.
 pub(crate) async fn providers(
@@ -15,13 +33,14 @@ pub(crate) async fn providers(
     matara: &Matara,
 ) -> Result<Vec<WebProvider>, RpcError> {
     let signed_in = session::current(service, matara).await?.is_some();
-    Ok(signed_in
-        .then(|| WebProvider {
-            name: PROVIDER.into(),
+    Ok(PROVIDERS
+        .iter()
+        .filter(|_| signed_in)
+        .map(|provider| WebProvider {
+            name: provider.name.into(),
             search: true,
             fetch: false,
         })
-        .into_iter()
         .collect())
 }
 
@@ -31,12 +50,12 @@ pub(crate) async fn search(
     matara: &Matara,
     search: WebSearch,
 ) -> Result<WebSearchResults, RpcError> {
-    if search.provider != PROVIDER {
-        return Err(RpcError::invalid_params(format!(
-            "Grok has no web provider {}.",
-            search.provider
-        )));
-    }
+    let provider = PROVIDERS
+        .iter()
+        .find(|provider| provider.name == search.provider)
+        .ok_or_else(|| {
+            RpcError::invalid_params(format!("Grok has no web provider {}.", search.provider))
+        })?;
     let session = session::current(service, matara).await?.ok_or_else(|| {
         RpcError::internal("Not signed in to Grok. An Owner signs in on Matara's Settings page.")
     })?;
@@ -46,10 +65,10 @@ pub(crate) async fn search(
     })?;
     let answer = service
         .grok
-        .web_search(&session, &model.id, &search.query)
+        .web_search(&session, &model.id, provider.tool, &search.query)
         .await?;
     let text = text(&answer);
-    let results = sources(&answer, search.limit as usize);
+    let results = sources(&answer, provider, search.limit as usize);
     if text.is_empty() && results.is_empty() {
         return Err(RpcError::internal(
             "xAI answered without a text or a source.",
@@ -78,7 +97,7 @@ fn text(answer: &Value) -> String {
 }
 
 /// The pages the text cites, then the others xAI says it read.
-fn sources(answer: &Value, limit: usize) -> Vec<WebSearchResult> {
+fn sources(answer: &Value, provider: &Provider, limit: usize) -> Vec<WebSearchResult> {
     let cited = contents(answer)
         .flat_map(|content| content["annotations"].as_array().into_iter().flatten())
         .filter(|annotation| annotation["type"] == "url_citation")
@@ -91,7 +110,7 @@ fn sources(answer: &Value, limit: usize) -> Vec<WebSearchResult> {
     let mut seen = HashSet::new();
     cited
         .chain(read)
-        .filter(|(url, _)| seen.insert(*url))
+        .filter(|(url, _)| (provider.is_result)(url) && seen.insert(*url))
         .take(limit)
         .map(|(url, title)| {
             // For a citation in the text, xAI's `title` is only its number.

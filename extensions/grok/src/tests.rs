@@ -164,7 +164,8 @@ impl XAi {
                 post(
                     move |headers: HeaderMap, Json(body): Json<Value>| async move {
                         assert_eq!(headers["authorization"], "Bearer access-1");
-                        let searches = body["tools"][0]["type"] == "web_search";
+                        let tool = body["tools"][0]["type"].as_str().unwrap_or_default();
+                        let searches = ["web_search", "x_search"].contains(&tool);
                         chat.model_calls.lock().unwrap().push(body);
                         if searches {
                             let (status, answer) = chat.search.lock().unwrap().clone();
@@ -283,6 +284,28 @@ fn searched() -> Value {
             }]},
         ],
         "citations": ["https://ducks.test/fly", "https://ducks.test/eat", "https://ducks.test/nest"],
+    })
+}
+
+fn searched_on_x() -> Value {
+    json!({
+        "output": [
+            {"type": "custom_tool_call", "name": "x_keyword_search", "status": "completed"},
+            {"type": "message", "content": [{
+                "type": "output_text",
+                "text": "Ducks swim.[[1]](https://x.com/i/status/1)",
+                "annotations": [{
+                    "type": "url_citation", "url": "https://x.com/i/status/1", "title": "1",
+                    "start_index": 11, "end_index": 42,
+                }],
+            }]},
+        ],
+        "citations": [
+            "https://x.com/i/user/7",
+            "https://x.com/i/status/1",
+            "https://x.com/ducks/status/2",
+            "https://x.com/i/status/3",
+        ],
     })
 }
 
@@ -412,9 +435,18 @@ impl Extension {
     }
 
     async fn search(&self, query: &str, limit: u32) -> Result<Value, RpcError> {
+        self.search_with("grok", query, limit).await
+    }
+
+    async fn search_with(
+        &self,
+        provider: &str,
+        query: &str,
+        limit: u32,
+    ) -> Result<Value, RpcError> {
         let matara = self.state.matara().unwrap();
         let search = serde_json::from_value(json!({
-            "query": query, "limit": limit, "provider": "grok",
+            "query": query, "limit": limit, "provider": provider,
         }))
         .unwrap();
         let found = self.state.clone().search_web(matara, search).await?;
@@ -925,6 +957,33 @@ async fn a_search_gives_xais_answer_and_its_sources() {
 }
 
 #[tokio::test]
+async fn a_search_on_x_gives_xais_answer_and_the_posts() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    *extension.xai.search.lock().unwrap() = (StatusCode::OK, searched_on_x());
+    let found = extension.search_with("x", "Do ducks swim?", 2).await;
+    assert_eq!(
+        found.unwrap(),
+        json!({
+            "answer": "Ducks swim.[[1]](https://x.com/i/status/1)",
+            "results": [
+                {"title": "https://x.com/i/status/1", "url": "https://x.com/i/status/1", "snippet": ""},
+                {"title": "https://x.com/ducks/status/2", "url": "https://x.com/ducks/status/2", "snippet": ""},
+            ],
+        })
+    );
+    assert_eq!(
+        *extension.xai.model_calls.lock().unwrap(),
+        [json!({
+            "model": "grok-4.7",
+            "input": [{"role": "user", "content": "Do ducks swim?"}],
+            "tools": [{"type": "x_search"}],
+            "store": false,
+        })]
+    );
+}
+
+#[tokio::test]
 async fn an_agent_reads_why_there_is_no_search() {
     let extension = Extension::connected_to_matara().await;
     let unsigned = extension.search("ducks", 5).await.unwrap_err();
@@ -963,7 +1022,10 @@ async fn the_web_provider_is_offered_while_signed_in() {
     extension.sign_in().await;
     assert_eq!(
         listed().await,
-        json!([{"name": "grok", "search": true, "fetch": false}])
+        json!([
+            {"name": "grok", "search": true, "fetch": false},
+            {"name": "x", "search": true, "fetch": false},
+        ])
     );
     extension.sign_out().await;
     assert_eq!(listed().await, json!([]));
