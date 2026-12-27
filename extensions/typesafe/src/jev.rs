@@ -1,9 +1,8 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use ducktory_extension_sdk::{Failure, HttpResult};
 use reqwest::{Client, Response, StatusCode};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) const API: &str = "https://api.typesafe.ai/v1";
@@ -18,48 +17,34 @@ pub(crate) struct Jev {
 
 #[derive(Serialize)]
 pub(crate) struct Request {
-    pub state: Value,
+    pub state: String,
     pub questions: BTreeMap<String, Question>,
     #[serde(rename = "assets", skip_serializing_if = "BTreeMap::is_empty")]
     pub images: BTreeMap<String, Image>,
+    #[serde(skip)]
+    pub paths: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum Question {
     Noul {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        instructions: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        criteria: Option<NoulCriteria>,
+        instructions: String,
     },
     Choice {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        instructions: Option<Value>,
-        criteria: BTreeMap<String, Value>,
+        instructions: String,
+        criteria: BTreeMap<String, String>,
     },
     Score {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        instructions: Option<Value>,
-        criteria: Vec<Value>,
-    },
-    Box {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        instructions: Option<Value>,
+        instructions: String,
+        criteria: Vec<String>,
     },
 }
 
 #[derive(Serialize)]
-pub(crate) struct NoulCriteria {
-    #[serde(rename = "true", skip_serializing_if = "Option::is_none")]
-    pub yes: Option<Value>,
-    #[serde(rename = "false", skip_serializing_if = "Option::is_none")]
-    pub no: Option<Value>,
-}
-
 pub(crate) struct Image {
     pub format: ImageFormat,
-    pub data: Vec<u8>,
+    pub data_base64: String,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -69,26 +54,9 @@ pub(crate) enum ImageFormat {
     Jpg,
 }
 
-impl Serialize for Image {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Asset {
-            format: ImageFormat,
-            data_base64: String,
-        }
-        Asset {
-            format: self.format,
-            data_base64: STANDARD.encode(&self.data),
-        }
-        .serialize(serializer)
-    }
-}
-
 #[derive(Debug, Deserialize)]
 pub(crate) struct Answers {
-    pub model: String,
     pub answers: BTreeMap<String, Answer>,
-    pub usage: Usage,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -105,27 +73,8 @@ pub(crate) enum Answer {
     Score {
         score: f64,
         confidence: f64,
-        legend: BTreeMap<String, Value>,
         probabilities: BTreeMap<String, f64>,
     },
-    Box {
-        r#box: Edges,
-        confidence: Option<f64>,
-    },
-}
-
-#[derive(Debug, Deserialize, PartialEq)]
-pub(crate) struct Edges {
-    pub top: f64,
-    pub bottom: f64,
-    pub left: f64,
-    pub right: f64,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct Usage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
 }
 
 impl Jev {
@@ -179,19 +128,18 @@ impl Jev {
                 model: MODEL,
                 request,
             });
-        let boxes = |question: &Question| matches!(question, Question::Box { .. });
-        if !request.images.is_empty() || request.questions.values().any(boxes) {
+        if !request.images.is_empty() {
             post = post.header(IMAGES_HEADER, "true");
         }
         let response = post.send().await.map_err(|_| upstream())?;
         if response.status().is_success() {
             return response.json().await.map_err(|_| upstream());
         }
-        Err(refused(response, key).await)
+        Err(refused(response, key, request).await)
     }
 }
 
-async fn refused(response: Response, key: &str) -> Failure {
+async fn refused(response: Response, key: &str, request: &Request) -> Failure {
     let status = response.status();
     tracing::warn!("TypeSafe did not answer: {status}");
     let detail = response
@@ -207,6 +155,10 @@ async fn refused(response: Response, key: &str) -> Failure {
                 && !reason.contains(key)
         })
         .unwrap_or_else(|| status.to_string());
+    let reason = request
+        .paths
+        .iter()
+        .fold(reason, |reason, (asset, path)| reason.replace(asset, path));
     Failure::conflict(format!("TypeSafe did not answer: {reason}"))
 }
 

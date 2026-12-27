@@ -22,7 +22,7 @@ use crate::{Service, State, jev::Jev, settings};
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 pub(crate) const KEY: &str = "ts-test-key";
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub(crate) type Requests = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
 
 async fn serve(router: Router) -> String {
@@ -103,7 +103,7 @@ async fn connect_to(address: &str) -> (Socket, Value) {
     (socket, answer["result"].clone())
 }
 
-async fn connect(jev: Jev) -> (Socket, Value) {
+pub(crate) async fn connect(jev: Jev) -> (Socket, Value) {
     connect_to(&start(jev).await.1).await
 }
 
@@ -174,7 +174,7 @@ async fn send(request: reqwest::RequestBuilder, role: &str) -> Response {
         .unwrap()
 }
 
-fn answer(storage: &mut BTreeMap<String, Value>, request: &Value) -> Value {
+pub(crate) fn answer(storage: &mut BTreeMap<String, Value>, request: &Value) -> Value {
     let params = &request["params"];
     let key = params["key"].as_str().unwrap();
     match request["method"].as_str().unwrap() {
@@ -202,6 +202,7 @@ async fn it_introduces_itself_to_matara() {
             "protocolVersion": 1,
             "hooks": [],
             "title": "TypeSafe AI",
+            "decisionProviders": true,
             "ui": {"settings": "/settings"},
         })
     );
