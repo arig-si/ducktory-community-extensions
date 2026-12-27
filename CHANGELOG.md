@@ -4,6 +4,10 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ## [Unreleased]
 
+### Fixed
+
+- Put a web page over 4,000 bytes into a file, so agents read all of it (#26)
+
 ### Changed
 
 - **Upgrading:** the ChatGPT Extension needs `MATARA_LOCAL_PORT`, the port where Ducktory answers on `http://127.0.0.1`. Its sign-in now works at any address of Ducktory, HTTPS included. (#17)
@@ -15,6 +19,8 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 - Let agents search X with the `x_search` tool of the Grok Extension (#23)
 - Let an Extension bring its own tools to agents (#27)
+- Let agents ask Jev with the TypeSafe AI Extension (#25)
+- Let Extensions offer decision models to agents (#28)
 - Let agents read web pages with the Moli Extension (#24)
 - Agents can search the web with OpenAI: the OpenAI Extension offers the web search provider `openai` once an Owner adds its API key. (#22)
 - Let agents search the web with the ChatGPT plan (#21)
