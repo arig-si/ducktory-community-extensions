@@ -2,6 +2,7 @@ mod connection;
 mod failure;
 mod media;
 mod settings;
+mod web;
 
 pub use connection::{
     Connection, Extension, INTERNAL_ERROR, INVALID_PARAMS, Matara, Reply, RpcError,
@@ -13,3 +14,6 @@ pub use media::{
     MediaModelSearch, MediaRequest,
 };
 pub use settings::{base_url, card, owners_only, page};
+pub use web::{
+    WebFetch, WebPage, WebPageContent, WebProvider, WebSearch, WebSearchResult, WebSearchResults,
+};
