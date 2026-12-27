@@ -1,21 +1,18 @@
-use ducktory_extension_sdk::RpcError;
+use ducktory_extension_sdk::{RpcError, WebProvider, WebSearchResult, WebSearchResults};
 use serde_json::{Value, json};
 
 use crate::openai::OpenAi;
 
+const PROVIDER: &str = "openai";
 /// The cheapest of OpenAI's models that has the web search tool.
 const MODEL: &str = "gpt-6-luna";
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct Found {
-    pub results: Vec<Source>,
-    pub answer: Option<String>,
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) struct Source {
-    pub title: String,
-    pub url: String,
+pub(crate) fn providers() -> Vec<WebProvider> {
+    vec![WebProvider {
+        name: PROVIDER.into(),
+        search: true,
+        fetch: false,
+    }]
 }
 
 pub(crate) async fn search(
@@ -23,7 +20,7 @@ pub(crate) async fn search(
     key: &str,
     query: &str,
     limit: u32,
-) -> Result<Found, RpcError> {
+) -> Result<WebSearchResults, RpcError> {
     let request = json!({
         "model": MODEL,
         "input": query,
@@ -38,7 +35,7 @@ pub(crate) async fn search(
 }
 
 /// What OpenAI wrote, and the pages it cites followed by the others it consulted.
-fn found(response: &Value, limit: u32) -> Result<Found, RpcError> {
+fn found(response: &Value, limit: u32) -> Result<WebSearchResults, RpcError> {
     let mut answer = String::new();
     let mut cited = Vec::new();
     let mut consulted = Vec::new();
@@ -56,20 +53,21 @@ fn found(response: &Value, limit: u32) -> Result<Found, RpcError> {
     if answer.is_empty() {
         return Err(no_answer(response));
     }
-    let mut results: Vec<Source> = Vec::new();
+    let mut results: Vec<WebSearchResult> = Vec::new();
     for page in cited.into_iter().chain(consulted) {
         // OpenAI's real-time feeds are sources without an address.
         let Some(url) = page["url"].as_str() else {
             continue;
         };
         if results.len() < limit as usize && results.iter().all(|known| known.url != url) {
-            results.push(Source {
+            results.push(WebSearchResult {
                 title: page["title"].as_str().unwrap_or(url).into(),
                 url: url.into(),
+                snippet: String::new(),
             });
         }
     }
-    Ok(Found {
+    Ok(WebSearchResults {
         results,
         answer: Some(answer),
     })

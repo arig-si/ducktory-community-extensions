@@ -1,7 +1,9 @@
 use axum::http::StatusCode;
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
-use crate::tests::{KEY, StandIn};
+use crate::tests::{KEY, StandIn, connect};
 
 fn response() -> Value {
     json!({
@@ -29,11 +31,58 @@ fn response() -> Value {
     })
 }
 
-fn source(title: &str, url: &str) -> Source {
-    Source {
-        title: title.into(),
-        url: url.into(),
+fn result(title: &str, url: &str) -> Value {
+    json!({"title": title, "url": url, "snippet": ""})
+}
+
+/// Sends one request as Matara does, answering `storage/get` with `key`.
+async fn ask(openai: OpenAi, key: Option<&str>, method: &str, params: Value) -> Value {
+    let (mut socket, _) = connect(openai).await;
+    let request = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
+    socket
+        .send(Message::text(request.to_string()))
+        .await
+        .unwrap();
+    loop {
+        let frame = socket.next().await.unwrap().unwrap();
+        let message: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+        if message["id"] == 2 && message.get("method").is_none() {
+            return message;
+        }
+        assert_eq!(message["method"], "storage/get");
+        let entry = key.map(|key| json!({"value": key, "secret": true}));
+        let reply = json!({"jsonrpc": "2.0", "id": message["id"], "result": entry});
+        socket.send(Message::text(reply.to_string())).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn the_provider_is_listed_only_with_a_key() {
+    for (key, providers) in [
+        (
+            Some(KEY),
+            json!([{"name": "openai", "search": true, "fetch": false}]),
+        ),
+        (None, json!([])),
+    ] {
+        let (_, openai) = StandIn::start(StatusCode::OK, json!({})).await;
+        let answer = ask(openai, key, "webProvider/list", json!({})).await;
+        assert_eq!(answer["result"], json!({"providers": providers}));
+    }
+}
+
+#[tokio::test]
+async fn an_agent_searches_the_web_through_matara() {
+    let (_, openai) = StandIn::start(StatusCode::OK, response()).await;
+    let params = json!({"query": "ducks", "limit": 1, "provider": "openai"});
+    let answer = ask(openai, Some(KEY), "web/search", params).await;
+    assert_eq!(
+        answer["result"],
+        json!({
+            "results": [result("All about ducks", "https://cited.example")],
+            "answer": "Ducks swim.",
+        })
+    );
 }
 
 #[tokio::test]
@@ -41,14 +90,14 @@ async fn a_search_is_openais_text_with_the_pages_it_cites_first() {
     let (stand_in, openai) = StandIn::start(StatusCode::OK, response()).await;
     let found = search(&openai, KEY, "ducks", 5).await.unwrap();
     assert_eq!(
-        found,
-        Found {
-            results: vec![
-                source("All about ducks", "https://cited.example"),
-                source("https://consulted.example", "https://consulted.example"),
+        json!(found),
+        json!({
+            "results": [
+                result("All about ducks", "https://cited.example"),
+                result("https://consulted.example", "https://consulted.example"),
             ],
-            answer: Some("Ducks swim.".into()),
-        }
+            "answer": "Ducks swim.",
+        })
     );
     let (headers, body) = stand_in.requests.lock().unwrap()[0].clone();
     assert_eq!(headers["authorization"], format!("Bearer {KEY}"));
@@ -72,8 +121,8 @@ async fn a_search_gives_no_more_results_than_asked_for() {
     let (_, openai) = StandIn::start(StatusCode::OK, response()).await;
     let found = search(&openai, KEY, "ducks", 1).await.unwrap();
     assert_eq!(
-        found.results,
-        [source("All about ducks", "https://cited.example")]
+        json!(found.results),
+        json!([result("All about ducks", "https://cited.example")])
     );
 }
 

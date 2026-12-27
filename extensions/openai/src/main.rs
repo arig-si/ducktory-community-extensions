@@ -8,7 +8,8 @@ use std::{env, sync::Arc};
 use anyhow::Result;
 use ducktory_extension_sdk::{
     Connection, Extension, Failure, GeneratedMedia, HttpResult, Matara, MediaKind, MediaModel,
-    MediaModelDetails, MediaRequest, Reply, RpcError, router,
+    MediaModelDetails, MediaRequest, Reply, RpcError, WebProvider, WebSearch, WebSearchResults,
+    router,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -51,6 +52,7 @@ impl Extension for Service {
             "hooks": [],
             "title": "OpenAI",
             "mediaModels": true,
+            "webProviders": true,
             "ui": {"settings": "/settings"},
         })
     }
@@ -79,6 +81,25 @@ impl Extension for Service {
     ) -> Result<GeneratedMedia, RpcError> {
         let key = stored_key(&matara).await?;
         image::generate(&self.openai, &key, &matara, request).await
+    }
+
+    async fn list_web_providers(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+    ) -> Result<Vec<WebProvider>, RpcError> {
+        Ok(match matara.stored::<String>(API_KEY).await? {
+            Some(_) => web::providers(),
+            None => Vec::new(),
+        })
+    }
+
+    async fn search_web(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        search: WebSearch,
+    ) -> Result<WebSearchResults, RpcError> {
+        let key = stored_key(&matara).await?;
+        web::search(&self.openai, &key, &search.query, search.limit).await
     }
 
     async fn timer_fired(self: Arc<Self>, _matara: Arc<Matara>, _params: Value) -> Reply {

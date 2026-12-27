@@ -216,6 +216,7 @@ async fn it_introduces_itself_to_matara() {
             "hooks": [],
             "title": "OpenAI",
             "mediaModels": true,
+            "webProviders": true,
             "ui": {"settings": "/settings"},
         })
     );
