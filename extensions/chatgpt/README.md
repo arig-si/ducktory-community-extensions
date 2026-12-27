@@ -1,6 +1,6 @@
 # ChatGPT Extension
 
-The ChatGPT Extension signs a Matara installation in to one ChatGPT account, keeps the session fresh and lets agents use the models of that account's plan.
+The ChatGPT Extension signs a Matara installation in to one ChatGPT account, keeps the session fresh and lets agents use the models of that account's plan and search the web with it.
 
 It is a Matara Extension that speaks Extension protocol version 1. It asks for no Extension Hooks. Matara stores its state.
 
@@ -46,3 +46,7 @@ Without `model` the agent uses the first one the plan lists. A model the plan do
 The agent never sees the account's tokens. It gets a key that works for its Work Item only, until the Work Item is accepted or cancelled, and calls the model through Matara and this Extension. **Sign out** stops every agent's calls too.
 
 A Work Item's cost is counted at OpenAI's API prices, although the plan is not billed per token. A model whose price this Extension does not know costs nothing in Matara.
+
+## Search the web
+
+While the owner is signed in, the Extension offers the web search provider `chatgpt`. It runs OpenAI's web search on the plan, with the first model the plan lists, and gives the agent the written answer and its sources. Searches count toward the plan's usage. It does not read single pages.

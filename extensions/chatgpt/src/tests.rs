@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use ducktory_extension_sdk::Extension as _;
+use ducktory_extension_sdk::{Extension as _, RpcError, WebSearch};
 use futures_util::{SinkExt, StreamExt};
 use openidconnect::{
     Audience, EmptyAdditionalClaims, EndUserEmail, IssuerUrl, JsonWebKeyId, Nonce,
@@ -58,6 +58,7 @@ struct OpenAi {
     revoke_status: Arc<Mutex<StatusCode>>,
     forms: Forms,
     model_calls: Arc<Mutex<Vec<(String, Value)>>>,
+    answer: Arc<Mutex<(StatusCode, String)>>,
 }
 
 impl OpenAi {
@@ -75,6 +76,7 @@ impl OpenAi {
             revoke_status: Arc::new(Mutex::new(StatusCode::OK)),
             forms: Forms::default(),
             model_calls: Arc::default(),
+            answer: Arc::new(Mutex::new((StatusCode::OK, "data: {}\n\n".into()))),
         };
         let issuer = openai.issuer.clone();
         let discovery = json!({
@@ -111,7 +113,8 @@ impl OpenAi {
                         move |headers: HeaderMap, Json(body): Json<Value>| async move {
                             let bearer = headers["authorization"].to_str().unwrap().to_owned();
                             models.model_calls.lock().unwrap().push((bearer, body));
-                            ([("content-type", "text/event-stream")], "data: {}\n\n")
+                            let (status, answer) = models.answer.lock().unwrap().clone();
+                            (status, [("content-type", "text/event-stream")], answer)
                         },
                     ),
                 )
@@ -595,4 +598,153 @@ async fn a_work_item_gets_a_model_and_a_key_of_its_own() {
     extension.matara.lock().unwrap().work_item_ended = true;
     assert_eq!(extension.call_model(key, &body).await.status(), 401);
     assert_eq!(extension.openai.model_calls.lock().unwrap().len(), 1);
+}
+
+fn events(events: &[Value]) -> String {
+    events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+impl Extension {
+    async fn search(&self, limit: u32) -> Result<Value, RpcError> {
+        let matara = self.state.matara().unwrap();
+        let search = WebSearch {
+            query: "cats".into(),
+            limit,
+            provider: "chatgpt".into(),
+        };
+        let found = self.state.clone().search_web(matara, search).await?;
+        Ok(json!(found))
+    }
+
+    async fn providers(&self) -> Value {
+        let matara = self.state.matara().unwrap();
+        json!(self.state.clone().list_web_providers(matara).await.unwrap())
+    }
+
+    fn openai_answers(&self, status: StatusCode, answer: String) {
+        *self.openai.answer.lock().unwrap() = (status, answer);
+    }
+}
+
+#[tokio::test]
+async fn a_search_gives_the_written_text_and_its_sources() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    let done = |item: Value| json!({"type": "response.output_item.done", "item": item});
+    let cite = |title: &str, url: &str| json!({"type": "url_citation", "title": title, "url": url});
+    let consulted = |url: &str| json!({"type": "url", "url": url});
+    extension.openai_answers(
+        StatusCode::OK,
+        events(&[
+            done(
+                json!({"type": "web_search_call", "action": {"type": "search", "sources": [
+                    consulted("https://two.example"),
+                    consulted("https://three.example"),
+                    {"type": "api", "name": "oai-weather"},
+                ]}}),
+            ),
+            done(json!({"type": "message", "content": [{
+                "type": "output_text",
+                "text": "Cats purr.",
+                "annotations": [
+                    cite("One", "https://one.example"),
+                    cite("Two", "https://two.example"),
+                    cite("One", "https://one.example"),
+                ],
+            }]})),
+            json!({"type": "response.completed", "response": {}}),
+        ]),
+    );
+
+    let result = |title: &str, url: &str| json!({"title": title, "url": url, "snippet": ""});
+    assert_eq!(
+        extension.search(5).await.unwrap(),
+        json!({
+            "answer": "Cats purr.",
+            "results": [
+                result("One", "https://one.example"),
+                result("Two", "https://two.example"),
+                result("https://three.example", "https://three.example"),
+            ],
+        })
+    );
+    let limited = extension.search(1).await.unwrap();
+    assert_eq!(
+        limited["results"],
+        json!([result("One", "https://one.example")])
+    );
+
+    let (bearer, sent) = extension.openai.model_calls.lock().unwrap()[0].clone();
+    assert_eq!(bearer, "Bearer access-1");
+    assert_eq!(
+        sent,
+        json!({
+            "model": "gpt-6.2-sol",
+            "input": [{"role": "user", "content": "cats"}],
+            "tools": [{"type": "web_search"}],
+            "tool_choice": "required",
+            "include": ["web_search_call.action.sources"],
+            "store": false,
+            "stream": true,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_refused_search_says_what_openai_said() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    let refused = async |status, answer: String| {
+        extension.openai_answers(status, answer);
+        extension.search(5).await.unwrap_err().message
+    };
+    let body = json!({"error": {"message": "No web search on this plan."}});
+    assert_eq!(
+        refused(StatusCode::FORBIDDEN, body.to_string()).await,
+        "No web search on this plan."
+    );
+    assert_eq!(
+        refused(StatusCode::BAD_GATEWAY, "Bad access-1 gateway".into()).await,
+        "Bad [token] gateway"
+    );
+    let failed = json!({"type": "response.failed", "response": {"error": {"message": "Usage limit reached."}}});
+    assert_eq!(
+        refused(StatusCode::OK, events(&[failed])).await,
+        "Usage limit reached."
+    );
+    let error = json!({"type": "error", "message": "Overloaded."});
+    assert_eq!(
+        refused(StatusCode::OK, events(&[error])).await,
+        "Overloaded."
+    );
+    assert_eq!(
+        refused(StatusCode::OK, String::new()).await,
+        "OpenAI ended the answer before it was complete."
+    );
+}
+
+#[tokio::test]
+async fn web_search_is_offered_only_while_the_owner_is_signed_in() {
+    let extension = Extension::connected_to_matara().await;
+    assert_eq!(extension.state.initialize()["webProviders"], true);
+    assert_eq!(extension.providers().await, json!([]));
+    let refused = extension.search(5).await.unwrap_err();
+    assert!(refused.message.contains("signed in"));
+    assert!(extension.openai.model_calls.lock().unwrap().is_empty());
+
+    extension.sign_in().await;
+    assert_eq!(
+        extension.providers().await,
+        json!([{"name": "chatgpt", "search": true, "fetch": false}])
+    );
+    extension.sign_out().await;
+    assert_eq!(extension.providers().await, json!([]));
 }
