@@ -1,6 +1,6 @@
 # OpenAI Extension
 
-The OpenAI Extension holds the API key of one OpenAI account and generates images with it for agents.
+The OpenAI Extension holds the API key of one OpenAI account, and generates images and searches the web with it for agents.
 
 It is a Matara Extension that speaks Extension protocol version 1. It asks for no Extension Hooks. Matara stores its state.
 
@@ -25,3 +25,7 @@ As an Owner, open **Settings** in Matara and choose **Add API key** on the OpenA
 With a key, agents find OpenAI's models `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` and `gpt-image-2.5-flare`. They write the input of [OpenAI's image generation](https://developers.openai.com/api/reference/resources/images/methods/generate) themselves: size, quality, background, output format and the rest. OpenAI gives GIF and SVG output to some projects only, and may ask you to verify your organization before it generates images. When it refuses, the agent reads OpenAI's reason.
 
 The images go into the Workbench through a command there, which needs `sh` and `base64`.
+
+## Search the web
+
+With a key, agents find the web search provider `openai`. It searches with [the web search tool of OpenAI's Responses API](https://developers.openai.com/api/docs/guides/tools-web-search) on `gpt-6-luna`. The agent reads what OpenAI wrote, the pages it cites and the other pages it consulted. OpenAI bills each search to the key: about one US cent, plus the tokens. The provider does not read single pages.

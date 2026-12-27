@@ -45,7 +45,7 @@ impl StandIn {
             answer: Arc::new(Mutex::new((status, answer))),
             requests: Requests::default(),
         };
-        let (models, images) = (stand_in.clone(), stand_in.clone());
+        let (models, images, responses) = (stand_in.clone(), stand_in.clone(), stand_in.clone());
         let router = Router::new()
             .route(
                 "/v1/models",
@@ -56,6 +56,14 @@ impl StandIn {
                 post(
                     move |headers: HeaderMap, Json(body): Json<Value>| async move {
                         images.receive(headers, body)
+                    },
+                ),
+            )
+            .route(
+                "/v1/responses",
+                post(
+                    move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                        responses.receive(headers, body)
                     },
                 ),
             );
@@ -69,7 +77,7 @@ impl StandIn {
         (status, Json(answer))
     }
 
-    fn answer_with(&self, status: StatusCode, answer: Value) {
+    pub fn answer_with(&self, status: StatusCode, answer: Value) {
         *self.answer.lock().unwrap() = (status, answer);
     }
 }
@@ -208,6 +216,7 @@ async fn it_introduces_itself_to_matara() {
             "hooks": [],
             "title": "OpenAI",
             "mediaModels": true,
+            "webProviders": true,
             "ui": {"settings": "/settings"},
         })
     );
