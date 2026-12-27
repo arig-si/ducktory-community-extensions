@@ -17,6 +17,7 @@ An Extension is a separate program that Ducktory connects to over a WebSocket, a
 | [Moli](extensions/moli) | `ai.ducktory.moli` | `ducktory-moli` |
 | [OpenAI](extensions/openai) | `ai.ducktory.openai` | `ducktory-openai` |
 | [Scenario](extensions/scenario) | `ai.ducktory.scenario` | `ducktory-scenario` |
+| [TypeSafe AI](extensions/typesafe) | `ai.ducktory.typesafe` | `ducktory-typesafe` |
 
 One image, `ghcr.io/arig-si/ducktory-community-extensions`, holds them all. Run one container per Extension, with the Extension's command. Each README says how to register and configure its Extension.
 

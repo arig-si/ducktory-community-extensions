@@ -31,6 +31,7 @@ use tokio::{
     task::JoinSet,
 };
 
+use crate::decision::{Decide, DecisionProvider, DecisionProviders, Decisions};
 use crate::media::{
     GeneratedMedia, MediaKind, MediaModel, MediaModelDetails, MediaModelPage, MediaModelSearch,
     MediaRequest, best_first,
@@ -49,6 +50,9 @@ const FILE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 /// Base64 characters in one message to Matara, which takes 8 MB. A multiple of 4, so each part
 /// decodes on its own.
 const DATA_PART: usize = 6_000_000;
+/// Bytes of a file in one answer from a Workbench, whose output keeps its last 1,000,000 bytes.
+/// A multiple of 3, so the base64 of the parts joins into the base64 of the file.
+const READ_PART: u64 = 720_000;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
 const ANSWER_MARGIN: Duration = Duration::from_secs(10);
 
@@ -102,8 +106,10 @@ pub trait Extension: Send + Sync + 'static {
     /// The `initialize` result without `protocolVersion`. An Extension that offers media models
     /// says `"mediaModels": true` and implements the three functions for them below. One that offers
     /// web providers says `"webProviders": true` and implements [`Extension::list_web_providers`]
-    /// with [`Extension::search_web`], [`Extension::fetch_web_page`] or both. One that brings
-    /// tools of its own says `"tools": true` and implements [`Extension::list_tools`] and
+    /// with [`Extension::search_web`], [`Extension::fetch_web_page`] or both. One that offers
+    /// decision providers says `"decisionProviders": true` and implements
+    /// [`Extension::list_decision_providers`] and [`Extension::decide`]. One that brings tools of
+    /// its own says `"tools": true` and implements [`Extension::list_tools`] and
     /// [`Extension::call_tool`].
     fn initialize(&self) -> Value;
 
@@ -203,6 +209,27 @@ pub trait Extension: Send + Sync + 'static {
         fetch: WebFetch,
     ) -> impl Future<Output = Result<WebPage, RpcError>> + Send {
         let _ = (matara, fetch);
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    /// The decision providers that can be used now. Another Extension may offer one of the same
+    /// name.
+    fn list_decision_providers(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+    ) -> impl Future<Output = Result<Vec<DecisionProvider>, RpcError>> + Send {
+        let _ = matara;
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    /// Answers `decision/decide` with one answer for each question, under the question's id. The
+    /// agent reads the message of an error word for word.
+    fn decide(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        decide: Decide,
+    ) -> impl Future<Output = Result<Decisions, RpcError>> + Send {
+        let _ = (matara, decide);
         async { Err(RpcError::method_not_found()) }
     }
 
@@ -359,47 +386,95 @@ impl Matara {
         path: &str,
         data: &str,
     ) -> Result<(), RpcError> {
+        let failed = "Could not write the file into the Workbench";
         let mut script = r#"mkdir -p -- "$(dirname -- "$1")" && base64 -d > "$1.part""#;
         let mut rest = data;
         while !rest.is_empty() {
             let (part, after) = rest
                 .split_at_checked(DATA_PART.min(rest.len()))
                 .ok_or_else(|| RpcError::internal("The file's data is not base64."))?;
-            self.pipe(workbench_id, script, path, part).await?;
+            self.run(workbench_id, script, &[path], part, failed)
+                .await?;
             script = r#"base64 -d >> "$1.part""#;
             rest = after;
         }
-        self.pipe(workbench_id, r#"mv -f -- "$1.part" "$1""#, path, "")
-            .await
+        self.run(
+            workbench_id,
+            r#"mv -f -- "$1.part" "$1""#,
+            &[path],
+            "",
+            failed,
+        )
+        .await?;
+        Ok(())
     }
 
-    async fn pipe(
+    /// Reads the file at `path` through commands in the Workbench, which need `sh` and `base64`
+    /// there, and gives it in base64. A file of more than `limit` bytes is refused unread.
+    pub async fn read_data(
+        &self,
+        workbench_id: &str,
+        path: &str,
+        limit: u64,
+    ) -> Result<String, RpcError> {
+        let failed = "Could not read the file in the Workbench";
+        let size = self
+            .run(workbench_id, r#"wc -c < "$1""#, &[path], "", failed)
+            .await?;
+        let size: u64 = size
+            .trim()
+            .parse()
+            .map_err(|_| RpcError::internal(format!("{failed}: its size is unreadable")))?;
+        if size > limit {
+            return Err(RpcError::invalid_params(format!(
+                "{path} is {size} bytes, and at most {limit} can be read."
+            )));
+        }
+        let script = r#"tail -c "+$2" -- "$1" | head -c "$3" | base64 | tr -d '\n'"#;
+        let mut data = String::new();
+        for start in (1..=size).step_by(READ_PART as usize) {
+            let arguments = [path, &start.to_string(), &READ_PART.to_string()];
+            data += &self
+                .run(workbench_id, script, &arguments, "", failed)
+                .await?;
+        }
+        Ok(data)
+    }
+
+    /// Runs `script` with `sh` in the Workbench and gives what it wrote to its output.
+    async fn run(
         &self,
         workbench_id: &str,
         script: &str,
-        path: &str,
+        arguments: &[&str],
         stdin: &str,
-    ) -> Result<(), RpcError> {
+        failed: &str,
+    ) -> Result<String, RpcError> {
+        let mut command = vec!["sh", "-c", script, "sh"];
+        command.extend(arguments);
         let params = json!({
             "workbenchId": workbench_id,
-            "command": ["sh", "-c", script, "sh", path],
+            "command": command,
             "stdin": stdin,
             "timeoutMs": EXEC_TIMEOUT.as_millis() as u64,
         });
-        let failed =
-            |reason: &str| format!("Could not write the file into the Workbench: {reason}");
         let answer = self
             .request("workbench/exec", params, EXEC_TIMEOUT + ANSWER_MARGIN)
             .await
             .map_err(|error| RpcError {
                 code: error.code,
-                message: failed(&error.message),
+                message: format!("{failed}: {}", error.message),
             })?;
         if answer["exitCode"] != 0 {
-            let stderr = answer["stderr"].as_str().unwrap_or_default();
-            return Err(RpcError::internal(failed(stderr.trim())));
+            let stderr = answer["stderr"].as_str().unwrap_or_default().trim();
+            return Err(RpcError::internal(format!("{failed}: {stderr}")));
         }
-        Ok(())
+        if answer["truncated"] == true {
+            return Err(RpcError::internal(format!(
+                "{failed}: the Workbench cut the command's output"
+            )));
+        }
+        Ok(answer["stdout"].as_str().unwrap_or_default().to_owned())
     }
 
     fn send(&self, message: Value) {
@@ -609,9 +684,19 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                 }
             }
             "initialize" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
-            "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
-            | "mediaModel/get" | "media/generate" | "webProvider/list" | "web/search"
-            | "web/fetch" | "tool/list" | "tool/call"
+            "workbench/prepare"
+            | "inference/get"
+            | "timer/fired"
+            | "mediaModel/list"
+            | "mediaModel/get"
+            | "media/generate"
+            | "webProvider/list"
+            | "web/search"
+            | "web/fetch"
+            | "decisionProvider/list"
+            | "decision/decide"
+            | "tool/list"
+            | "tool/call"
                 if initialized =>
             {
                 let (extension, matara) = (extension.clone(), matara.clone());
@@ -625,6 +710,10 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                         "webProvider/list" => list_providers(extension, matara.clone()).await,
                         "web/search" => search(extension, matara.clone(), params).await,
                         "web/fetch" => fetch(extension, matara.clone(), params).await,
+                        "decisionProvider/list" => {
+                            list_decision_providers(extension, matara.clone()).await
+                        }
+                        "decision/decide" => decide(extension, matara.clone(), params).await,
                         "tool/list" => list_tools(extension, matara.clone()).await,
                         "tool/call" => call_tool(extension, matara.clone(), params).await,
                         _ => extension.prepare(matara.clone(), params).await,
@@ -632,11 +721,19 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                     matara.respond(&id, reply);
                 });
             }
-            "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
-            | "mediaModel/get" | "media/generate" | "webProvider/list" | "web/search"
-            | "web/fetch" | "tool/list" | "tool/call" => {
-                matara.refuse(&id, INVALID_REQUEST, "Invalid Request")
-            }
+            "workbench/prepare"
+            | "inference/get"
+            | "timer/fired"
+            | "mediaModel/list"
+            | "mediaModel/get"
+            | "media/generate"
+            | "webProvider/list"
+            | "web/search"
+            | "web/fetch"
+            | "decisionProvider/list"
+            | "decision/decide"
+            | "tool/list"
+            | "tool/call" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
             _ => matara.refuse(&id, METHOD_NOT_FOUND, "Method not found"),
         }
     }
@@ -688,6 +785,16 @@ async fn fetch<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Val
     Ok(json!(extension.fetch_web_page(matara, fetch).await?))
 }
 
+async fn list_decision_providers<E: Extension>(extension: Arc<E>, matara: Arc<Matara>) -> Reply {
+    let providers = extension.list_decision_providers(matara).await?;
+    Ok(json!(DecisionProviders { providers }))
+}
+
+async fn decide<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
+    let decide = read("decision/decide", params)?;
+    Ok(json!(extension.decide(matara, decide).await?))
+}
+
 async fn list_tools<E: Extension>(extension: Arc<E>, matara: Arc<Matara>) -> Reply {
     let tools = extension.list_tools(matara).await?;
     Ok(json!(Tools { tools }))
@@ -712,9 +819,12 @@ mod tests {
         tungstenite::{Message as Frame, client::IntoClientRequest},
     };
 
+    use std::collections::BTreeMap;
+
     use serde_json::Map;
 
     use super::*;
+    use crate::decision::{Answer, QuestionKind};
     use crate::media::MediaFile;
     use crate::web::{WebPageContent, WebSearchResult};
 
@@ -726,7 +836,7 @@ mod tests {
         }
 
         fn initialize(&self) -> Value {
-            json!({"hooks": [], "mediaModels": true, "webProviders": true, "tools": true})
+            json!({"hooks": [], "mediaModels": true, "webProviders": true, "decisionProviders": true, "tools": true})
         }
 
         async fn list_media_models(
@@ -835,6 +945,51 @@ mod tests {
                 title: "Cats".into(),
                 content,
             })
+        }
+
+        async fn list_decision_providers(
+            self: Arc<Self>,
+            _matara: Arc<Matara>,
+        ) -> Result<Vec<DecisionProvider>, RpcError> {
+            Ok(vec![DecisionProvider {
+                name: "critic".into(),
+                images: true,
+                video: false,
+            }])
+        }
+
+        async fn decide(
+            self: Arc<Self>,
+            matara: Arc<Matara>,
+            decide: Decide,
+        ) -> Result<Decisions, RpcError> {
+            let mut answers = BTreeMap::new();
+            for (id, question) in decide.questions {
+                let mut seen = String::new();
+                for path in decide.files.iter().chain(&question.files) {
+                    seen += &matara
+                        .read_data(&decide.workbench_id, path, 2_000_000)
+                        .await?;
+                }
+                let answer = match question.kind {
+                    QuestionKind::Noul if seen.is_empty() => Answer::Refused {
+                        refused: format!("{} names no picture.", question.instructions),
+                    },
+                    QuestionKind::Noul => Answer::Noul { noul: 0.93 },
+                    QuestionKind::Choice { criteria } => Answer::Choice {
+                        choice: criteria.keys().next().cloned().unwrap_or_default(),
+                        confidence: 0.88,
+                        probabilities: criteria.into_keys().map(|option| (option, 0.5)).collect(),
+                    },
+                    QuestionKind::Score { criteria } => Answer::Score {
+                        score: criteria.last().cloned().unwrap_or_default(),
+                        confidence: 0.71,
+                        probabilities: criteria.into_iter().map(|level| (level, 0.5)).collect(),
+                    },
+                };
+                answers.insert(id, answer);
+            }
+            Ok(Decisions { answers })
         }
 
         async fn list_tools(self: Arc<Self>, _matara: Arc<Matara>) -> Result<Vec<Tool>, RpcError> {
@@ -1056,6 +1211,126 @@ mod tests {
             message["result"],
             json!({"title": "Cats", "path": "pages/long.md"})
         );
+    }
+
+    #[tokio::test]
+    async fn the_decision_providers_are_listed() {
+        let (_socket, answer) = asked("decisionProvider/list", json!({})).await;
+        assert_eq!(
+            answer["result"],
+            json!({"providers": [{"name": "critic", "images": true, "video": false}]})
+        );
+    }
+
+    #[tokio::test]
+    async fn each_question_is_answered_under_its_id() {
+        let params = json!({
+            "workbenchId": "wb_1",
+            "state": "A support message.",
+            "questions": {
+                "pictured": {"type": "noul", "instructions": "Is the product in the picture?"},
+                "department": {"type": "choice", "instructions": "Who should handle it?",
+                    "criteria": {"billing": "money matters", "support": "product problems"}},
+                "anger": {"type": "score", "instructions": "How angry is the customer?",
+                    "criteria": ["calm", "annoyed", "furious"]},
+            },
+            "provider": "critic",
+        });
+        let (_socket, answer) = asked("decision/decide", params).await;
+        assert_eq!(
+            answer["result"],
+            json!({"answers": {
+                "pictured": {"refused": "Is the product in the picture? names no picture."},
+                "department": {"choice": "billing", "confidence": 0.88,
+                    "probabilities": {"billing": 0.5, "support": 0.5}},
+                "anger": {"score": "furious", "confidence": 0.71,
+                    "probabilities": {"calm": 0.5, "annoyed": 0.5, "furious": 0.5}},
+            }})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_without_what_its_type_needs_is_unreadable() {
+        let params = json!({
+            "workbenchId": "wb_1", "state": "", "provider": "critic",
+            "questions": {"department": {"type": "choice", "instructions": "Who?"}},
+        });
+        let (_socket, answer) = asked("decision/decide", params).await;
+        assert_eq!(
+            answer["error"],
+            json!({"code": INVALID_PARAMS, "message": "Matara sent an unreadable decision/decide."})
+        );
+    }
+
+    /// Asks one yes or no question about `files` and answers `workbench/exec` as a Workbench
+    /// holding `file` would, until the Extension answers. Gives the answer and the commands run.
+    async fn decided_about(files: Value, file: &[u8]) -> (Value, Vec<Value>) {
+        let params = json!({
+            "workbenchId": "wb_1", "state": "Reference product photo.", "files": files,
+            "questions": {"a_matches": {"type": "noul", "instructions": "The same product?",
+                "files": ["candidates/a.jpg"]}},
+            "provider": "critic",
+        });
+        let (mut socket, mut message) = asked("decision/decide", params).await;
+        let mut commands = vec![];
+        while message["method"] == "workbench/exec" {
+            let command = message["params"]["command"].clone();
+            let stdout = match command[5].as_str() {
+                None => format!(" {}\n", file.len()),
+                Some(start) => {
+                    let start = start.parse::<usize>().unwrap() - 1;
+                    let end = file.len().min(start + READ_PART as usize);
+                    String::from_utf8(file[start..end].to_vec()).unwrap()
+                }
+            };
+            commands.push(command);
+            socket
+                .send(json!({"jsonrpc": "2.0", "id": message["id"], "result": {
+                    "exitCode": 0, "stdout": stdout, "stderr": "", "truncated": false,
+                }}))
+                .await;
+            message = socket.receive().await;
+        }
+        (message, commands)
+    }
+
+    #[tokio::test]
+    async fn a_file_is_read_from_the_workbench_in_parts() {
+        let file = vec![b'A'; READ_PART as usize + 4];
+        let (answer, commands) = decided_about(json!(["inputs/reference.jpg"]), &file).await;
+        assert_eq!(
+            answer["result"],
+            json!({"answers": {"a_matches": {"noul": 0.93}}})
+        );
+        let read: Vec<_> = commands
+            .iter()
+            .map(|command| {
+                let arguments = command.as_array().unwrap()[4..].to_vec();
+                Value::Array(arguments)
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                json!(["inputs/reference.jpg"]),
+                json!(["inputs/reference.jpg", "1", "720000"]),
+                json!(["inputs/reference.jpg", "720001", "720000"]),
+                json!(["candidates/a.jpg"]),
+                json!(["candidates/a.jpg", "1", "720000"]),
+                json!(["candidates/a.jpg", "720001", "720000"]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_over_the_limit_is_refused_unread() {
+        let (answer, commands) = decided_about(json!([]), &vec![b'A'; 2_000_001]).await;
+        assert_eq!(
+            answer["error"],
+            json!({"code": INVALID_PARAMS,
+                "message": "candidates/a.jpg is 2000001 bytes, and at most 2000000 can be read."})
+        );
+        assert_eq!(commands.len(), 1);
     }
 
     #[tokio::test]
