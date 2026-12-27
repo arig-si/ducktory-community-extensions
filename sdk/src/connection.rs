@@ -35,6 +35,7 @@ use crate::media::{
     GeneratedMedia, MediaKind, MediaModel, MediaModelDetails, MediaModelPage, MediaModelSearch,
     MediaRequest, best_first,
 };
+use crate::tool::{Tool, ToolCall, ToolResult, Tools};
 use crate::web::{WebFetch, WebPage, WebProvider, WebProviders, WebSearch, WebSearchResults};
 
 const PROTOCOL_VERSION: i64 = 1;
@@ -101,7 +102,9 @@ pub trait Extension: Send + Sync + 'static {
     /// The `initialize` result without `protocolVersion`. An Extension that offers media models
     /// says `"mediaModels": true` and implements the three functions for them below. One that offers
     /// web providers says `"webProviders": true` and implements [`Extension::list_web_providers`]
-    /// with [`Extension::search_web`], [`Extension::fetch_web_page`] or both.
+    /// with [`Extension::search_web`], [`Extension::fetch_web_page`] or both. One that brings
+    /// tools of its own says `"tools": true` and implements [`Extension::list_tools`] and
+    /// [`Extension::call_tool`].
     fn initialize(&self) -> Value;
 
     fn prepare(
@@ -200,6 +203,27 @@ pub trait Extension: Send + Sync + 'static {
         fetch: WebFetch,
     ) -> impl Future<Output = Result<WebPage, RpcError>> + Send {
         let _ = (matara, fetch);
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    /// The Extension's own tools that agents can call now. An agent is offered a tool only while
+    /// it is listed here.
+    fn list_tools(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+    ) -> impl Future<Output = Result<Vec<Tool>, RpcError>> + Send {
+        let _ = matara;
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    /// Answers `tool/call` with any JSON, which the agent reads as it is. The agent reads the
+    /// message of an error word for word.
+    fn call_tool(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        call: ToolCall,
+    ) -> impl Future<Output = Result<Value, RpcError>> + Send {
+        let _ = (matara, call);
         async { Err(RpcError::method_not_found()) }
     }
 
@@ -587,7 +611,7 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
             "initialize" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
             "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
             | "mediaModel/get" | "media/generate" | "webProvider/list" | "web/search"
-            | "web/fetch"
+            | "web/fetch" | "tool/list" | "tool/call"
                 if initialized =>
             {
                 let (extension, matara) = (extension.clone(), matara.clone());
@@ -601,6 +625,8 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                         "webProvider/list" => list_providers(extension, matara.clone()).await,
                         "web/search" => search(extension, matara.clone(), params).await,
                         "web/fetch" => fetch(extension, matara.clone(), params).await,
+                        "tool/list" => list_tools(extension, matara.clone()).await,
+                        "tool/call" => call_tool(extension, matara.clone(), params).await,
                         _ => extension.prepare(matara.clone(), params).await,
                     };
                     matara.respond(&id, reply);
@@ -608,7 +634,9 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
             }
             "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
             | "mediaModel/get" | "media/generate" | "webProvider/list" | "web/search"
-            | "web/fetch" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
+            | "web/fetch" | "tool/list" | "tool/call" => {
+                matara.refuse(&id, INVALID_REQUEST, "Invalid Request")
+            }
             _ => matara.refuse(&id, METHOD_NOT_FOUND, "Method not found"),
         }
     }
@@ -660,6 +688,17 @@ async fn fetch<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Val
     Ok(json!(extension.fetch_web_page(matara, fetch).await?))
 }
 
+async fn list_tools<E: Extension>(extension: Arc<E>, matara: Arc<Matara>) -> Reply {
+    let tools = extension.list_tools(matara).await?;
+    Ok(json!(Tools { tools }))
+}
+
+async fn call_tool<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
+    let call = read("tool/call", params)?;
+    let result = extension.call_tool(matara, call).await?;
+    Ok(json!(ToolResult { result }))
+}
+
 fn read<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params)
         .map_err(|_| RpcError::invalid_params(format!("Matara sent an unreadable {method}.")))
@@ -687,7 +726,7 @@ mod tests {
         }
 
         fn initialize(&self) -> Value {
-            json!({"hooks": [], "mediaModels": true, "webProviders": true})
+            json!({"hooks": [], "mediaModels": true, "webProviders": true, "tools": true})
         }
 
         async fn list_media_models(
@@ -796,6 +835,31 @@ mod tests {
                 title: "Cats".into(),
                 content,
             })
+        }
+
+        async fn list_tools(self: Arc<Self>, _matara: Arc<Matara>) -> Result<Vec<Tool>, RpcError> {
+            Ok(vec![Tool {
+                name: "frame".into(),
+                description: "Frames a picture.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {"picture": {"type": "string"}},
+                    "required": ["picture"],
+                }),
+            }])
+        }
+
+        async fn call_tool(
+            self: Arc<Self>,
+            _matara: Arc<Matara>,
+            call: ToolCall,
+        ) -> Result<Value, RpcError> {
+            match call.arguments["picture"].as_str() {
+                Some(picture) => Ok(json!({
+                    "framed": picture, "by": call.name, "in": call.workbench_id,
+                })),
+                None => Err(RpcError::invalid_params("Say which picture to frame.")),
+            }
         }
 
         async fn timer_fired(self: Arc<Self>, _matara: Arc<Matara>, _params: Value) -> Reply {
@@ -991,6 +1055,39 @@ mod tests {
         assert_eq!(
             message["result"],
             json!({"title": "Cats", "path": "pages/long.md"})
+        );
+    }
+
+    #[tokio::test]
+    async fn the_tools_are_listed() {
+        let (_socket, answer) = asked("tool/list", json!({})).await;
+        assert_eq!(
+            answer["result"],
+            json!({"tools": [{
+                "name": "frame",
+                "description": "Frames a picture.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"picture": {"type": "string"}},
+                    "required": ["picture"],
+                },
+            }]})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_answers_with_the_tools_result_or_its_error() {
+        let call = async |arguments: Value| {
+            let params = json!({"workbenchId": "wb_1", "name": "frame", "arguments": arguments});
+            asked("tool/call", params).await.1
+        };
+        assert_eq!(
+            call(json!({"picture": "cat.png"})).await["result"],
+            json!({"result": {"framed": "cat.png", "by": "frame", "in": "wb_1"}})
+        );
+        assert_eq!(
+            call(json!({})).await["error"],
+            json!({"code": INVALID_PARAMS, "message": "Say which picture to frame."})
         );
     }
 
