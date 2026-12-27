@@ -35,6 +35,7 @@ use crate::media::{
     GeneratedMedia, MediaKind, MediaModel, MediaModelDetails, MediaModelPage, MediaModelSearch,
     MediaRequest, best_first,
 };
+use crate::web::{WebFetch, WebPage, WebProvider, WebProviders, WebSearch, WebSearchResults};
 
 const PROTOCOL_VERSION: i64 = 1;
 const MAX_MESSAGE_BYTES: usize = 8_000_000;
@@ -98,7 +99,9 @@ pub trait Extension: Send + Sync + 'static {
     fn connection(&self) -> &Connection;
 
     /// The `initialize` result without `protocolVersion`. An Extension that offers media models
-    /// says `"mediaModels": true` and implements the three functions for them below.
+    /// says `"mediaModels": true` and implements the three functions for them below. One that offers
+    /// web providers says `"webProviders": true` and implements [`Extension::list_web_providers`]
+    /// with [`Extension::search_web`], [`Extension::fetch_web_page`] or both.
     fn initialize(&self) -> Value;
 
     fn prepare(
@@ -167,6 +170,36 @@ pub trait Extension: Send + Sync + 'static {
         request: MediaRequest,
     ) -> impl Future<Output = Result<GeneratedMedia, RpcError>> + Send {
         let _ = (matara, request);
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    /// The web providers that can be used now. Another Extension may offer one of the same name.
+    fn list_web_providers(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+    ) -> impl Future<Output = Result<Vec<WebProvider>, RpcError>> + Send {
+        let _ = matara;
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    /// Answers `web/search`. The agent reads the message of an error word for word.
+    fn search_web(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        search: WebSearch,
+    ) -> impl Future<Output = Result<WebSearchResults, RpcError>> + Send {
+        let _ = (matara, search);
+        async { Err(RpcError::method_not_found()) }
+    }
+
+    /// Answers `web/fetch` with the page's text, or with the path of a file it wrote the text
+    /// into with [`Matara::write_data`]. The agent reads the message of an error word for word.
+    fn fetch_web_page(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        fetch: WebFetch,
+    ) -> impl Future<Output = Result<WebPage, RpcError>> + Send {
+        let _ = (matara, fetch);
         async { Err(RpcError::method_not_found()) }
     }
 
@@ -553,7 +586,8 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
             }
             "initialize" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
             "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
-            | "mediaModel/get" | "media/generate"
+            | "mediaModel/get" | "media/generate" | "webProvider/list" | "web/search"
+            | "web/fetch"
                 if initialized =>
             {
                 let (extension, matara) = (extension.clone(), matara.clone());
@@ -564,15 +598,17 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
                         "mediaModel/list" => list(extension, matara.clone(), params).await,
                         "mediaModel/get" => get_model(extension, matara.clone(), params).await,
                         "media/generate" => generate(extension, matara.clone(), params).await,
+                        "webProvider/list" => list_providers(extension, matara.clone()).await,
+                        "web/search" => search(extension, matara.clone(), params).await,
+                        "web/fetch" => fetch(extension, matara.clone(), params).await,
                         _ => extension.prepare(matara.clone(), params).await,
                     };
                     matara.respond(&id, reply);
                 });
             }
             "workbench/prepare" | "inference/get" | "timer/fired" | "mediaModel/list"
-            | "mediaModel/get" | "media/generate" => {
-                matara.refuse(&id, INVALID_REQUEST, "Invalid Request")
-            }
+            | "mediaModel/get" | "media/generate" | "webProvider/list" | "web/search"
+            | "web/fetch" => matara.refuse(&id, INVALID_REQUEST, "Invalid Request"),
             _ => matara.refuse(&id, METHOD_NOT_FOUND, "Method not found"),
         }
     }
@@ -609,6 +645,21 @@ async fn generate<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: 
     Ok(json!(extension.generate_media(matara, request).await?))
 }
 
+async fn list_providers<E: Extension>(extension: Arc<E>, matara: Arc<Matara>) -> Reply {
+    let providers = extension.list_web_providers(matara).await?;
+    Ok(json!(WebProviders { providers }))
+}
+
+async fn search<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
+    let search = read("web/search", params)?;
+    Ok(json!(extension.search_web(matara, search).await?))
+}
+
+async fn fetch<E: Extension>(extension: Arc<E>, matara: Arc<Matara>, params: Value) -> Reply {
+    let fetch = read("web/fetch", params)?;
+    Ok(json!(extension.fetch_web_page(matara, fetch).await?))
+}
+
 fn read<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params)
         .map_err(|_| RpcError::invalid_params(format!("Matara sent an unreadable {method}.")))
@@ -626,6 +677,7 @@ mod tests {
 
     use super::*;
     use crate::media::MediaFile;
+    use crate::web::{WebPageContent, WebSearchResult};
 
     struct Painter(Connection);
 
@@ -635,7 +687,7 @@ mod tests {
         }
 
         fn initialize(&self) -> Value {
-            json!({"hooks": [], "mediaModels": true})
+            json!({"hooks": [], "mediaModels": true, "webProviders": true})
         }
 
         async fn list_media_models(
@@ -692,6 +744,57 @@ mod tests {
                     media_type: "image/png".into(),
                 }],
                 data: Map::from_iter([("seed".into(), request.input["seed"].clone())]),
+            })
+        }
+
+        async fn list_web_providers(
+            self: Arc<Self>,
+            _matara: Arc<Matara>,
+        ) -> Result<Vec<WebProvider>, RpcError> {
+            Ok(vec![WebProvider {
+                name: "gallery".into(),
+                search: true,
+                fetch: true,
+            }])
+        }
+
+        async fn search_web(
+            self: Arc<Self>,
+            _matara: Arc<Matara>,
+            search: WebSearch,
+        ) -> Result<WebSearchResults, RpcError> {
+            if search.query.is_empty() {
+                return Err(RpcError::invalid_params("Say what to look for."));
+            }
+            Ok(WebSearchResults {
+                results: (1..=search.limit)
+                    .map(|number| WebSearchResult {
+                        title: format!("{} {number}", search.query),
+                        url: format!("https://gallery.example/{number}"),
+                        snippet: format!("Found by {}.", search.provider),
+                    })
+                    .collect(),
+                answer: search.query.ends_with('?').then(|| "Yes.".into()),
+            })
+        }
+
+        async fn fetch_web_page(
+            self: Arc<Self>,
+            matara: Arc<Matara>,
+            fetch: WebFetch,
+        ) -> Result<WebPage, RpcError> {
+            let content = if fetch.url.ends_with("/long") {
+                let path = "pages/long.md";
+                matara
+                    .write_data(&fetch.workbench_id, path, "TG9uZy4=")
+                    .await?;
+                WebPageContent::Path(path.into())
+            } else {
+                WebPageContent::Text("Short.".into())
+            };
+            Ok(WebPage {
+                title: "Cats".into(),
+                content,
             })
         }
 
@@ -835,6 +938,59 @@ mod tests {
         assert_eq!(
             socket.receive().await["error"],
             json!({"code": -32008, "message": "Transfer failed: the server answered 403"})
+        );
+    }
+
+    #[tokio::test]
+    async fn the_web_providers_are_listed() {
+        let (_socket, answer) = asked("webProvider/list", json!({})).await;
+        assert_eq!(
+            answer["result"],
+            json!({"providers": [{"name": "gallery", "search": true, "fetch": true}]})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_web_search_gives_results_and_an_answer_when_there_is_one() {
+        let search = async |query: &str| {
+            let params = json!({"query": query, "limit": 1, "provider": "gallery"});
+            asked("web/search", params).await.1
+        };
+        assert_eq!(
+            search("cats").await["result"],
+            json!({"results": [{
+                "title": "cats 1", "url": "https://gallery.example/1", "snippet": "Found by gallery.",
+            }]})
+        );
+        assert_eq!(search("cats?").await["result"]["answer"], "Yes.");
+        assert_eq!(
+            search("").await["error"],
+            json!({"code": INVALID_PARAMS, "message": "Say what to look for."})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_web_page_is_its_text_or_the_path_of_its_file() {
+        let fetch = async |url: &str| {
+            let params = json!({"workbenchId": "wb_1", "url": url, "provider": "gallery"});
+            asked("web/fetch", params).await
+        };
+        let (_socket, answer) = fetch("https://gallery.example/short").await;
+        assert_eq!(answer["result"], json!({"title": "Cats", "text": "Short."}));
+
+        let (mut socket, mut message) = fetch("https://gallery.example/long").await;
+        while message["method"] == "workbench/exec" {
+            assert_eq!(message["params"]["workbenchId"], "wb_1");
+            socket
+                .send(json!({"jsonrpc": "2.0", "id": message["id"], "result": {
+                    "exitCode": 0, "stdout": "", "stderr": "", "truncated": false,
+                }}))
+                .await;
+            message = socket.receive().await;
+        }
+        assert_eq!(
+            message["result"],
+            json!({"title": "Cats", "path": "pages/long.md"})
         );
     }
 
