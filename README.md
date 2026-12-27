@@ -14,6 +14,7 @@ An Extension is a separate program that Ducktory connects to over a WebSocket, a
 | [ElevenLabs](extensions/elevenlabs) | `ai.ducktory.elevenlabs` | `ducktory-elevenlabs` |
 | [GitHub](extensions/github) | `ai.ducktory.github` | `ducktory-github` |
 | [Grok](extensions/grok) | `ai.ducktory.grok` | `ducktory-grok` |
+| [Moli](extensions/moli) | `ai.ducktory.moli` | `ducktory-moli` |
 | [OpenAI](extensions/openai) | `ai.ducktory.openai` | `ducktory-openai` |
 | [Scenario](extensions/scenario) | `ai.ducktory.scenario` | `ducktory-scenario` |
 
@@ -27,3 +28,5 @@ The repository is one Cargo workspace. Each folder in `extensions/` is an Extens
 cargo test --workspace
 docker build --tag ducktory-community-extensions .
 ```
+
+The image's build downloads the [Moli](extensions/moli#moli-in-the-image) browser.
