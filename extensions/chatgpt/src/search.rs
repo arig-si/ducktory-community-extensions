@@ -1,15 +1,46 @@
+use ducktory_extension_sdk::{
+    Matara, RpcError, WebProvider, WebSearch, WebSearchResult, WebSearchResults,
+};
 use serde_json::{Value, json};
 
-/// What one web search gave.
-pub(crate) struct Found {
-    pub answer: String,
-    pub sources: Vec<Source>,
+use crate::{Service, inference, session};
+
+const NAME: &str = "chatgpt";
+
+pub(crate) async fn providers(
+    service: &Service,
+    matara: &Matara,
+) -> Result<Vec<WebProvider>, RpcError> {
+    let signed_in = session::current(service, matara).await?.is_some();
+    Ok(signed_in
+        .then(|| WebProvider {
+            name: NAME.into(),
+            search: true,
+            fetch: false,
+        })
+        .into_iter()
+        .collect())
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct Source {
-    pub title: String,
-    pub url: String,
+pub(crate) async fn search(
+    service: &Service,
+    matara: &Matara,
+    search: WebSearch,
+) -> Result<WebSearchResults, RpcError> {
+    let session = session::current(service, matara)
+        .await?
+        .ok_or_else(inference::signed_out)?;
+    let models = service.chatgpt.models(&session).await?;
+    let model = models
+        .first()
+        .ok_or_else(|| RpcError::internal("The ChatGPT plan offers no model."))?;
+    let mut found = service
+        .chatgpt
+        .search(&session, &model.slug, &search.query)
+        .await?;
+    found.results.truncate(search.limit as usize);
+    tracing::info!(results = found.results.len(), "Web search");
+    Ok(found)
 }
 
 pub(crate) fn request(model: &str, query: &str) -> Value {
@@ -24,9 +55,7 @@ pub(crate) fn request(model: &str, query: &str) -> Value {
     })
 }
 
-/// Reads the whole event stream. The cited sources come first, with their titles, then the other
-/// pages the search consulted, which have none. An error is OpenAI's message.
-pub(crate) fn found(events: &str) -> Result<Found, String> {
+pub(crate) fn found(events: &str) -> Result<WebSearchResults, String> {
     let mut answer = String::new();
     let mut cited = Vec::new();
     let mut consulted = Vec::new();
@@ -39,25 +68,28 @@ pub(crate) fn found(events: &str) -> Result<Found, String> {
             Some("response.output_item.done") => {
                 let item = &event["item"];
                 for source in each(&item["action"]["sources"]) {
-                    consulted.extend(source_of(source));
+                    consulted.extend(result_of(source));
                 }
                 for part in each(&item["content"]) {
                     answer.push_str(part["text"].as_str().unwrap_or_default());
                     for annotation in each(&part["annotations"]) {
                         if annotation["type"] == "url_citation" {
-                            cited.extend(source_of(annotation));
+                            cited.extend(result_of(annotation));
                         }
                     }
                 }
             }
             Some("response.completed") => {
-                let mut sources: Vec<Source> = Vec::new();
-                for source in cited.into_iter().chain(consulted) {
-                    if !sources.iter().any(|kept| kept.url == source.url) {
-                        sources.push(source);
+                let mut results: Vec<WebSearchResult> = Vec::new();
+                for result in cited.into_iter().chain(consulted) {
+                    if !results.iter().any(|kept| kept.url == result.url) {
+                        results.push(result);
                     }
                 }
-                return Ok(Found { answer, sources });
+                return Ok(WebSearchResults {
+                    results,
+                    answer: Some(answer).filter(|answer| !answer.is_empty()),
+                });
             }
             Some("response.failed") => return Err(message(&event["response"]["error"])),
             Some("response.incomplete") => {
@@ -74,10 +106,11 @@ fn each(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
-fn source_of(value: &Value) -> Option<Source> {
-    Some(Source {
+fn result_of(value: &Value) -> Option<WebSearchResult> {
+    Some(WebSearchResult {
         title: value["title"].as_str().unwrap_or_default().into(),
         url: value["url"].as_str()?.into(),
+        snippet: String::new(),
     })
 }
 

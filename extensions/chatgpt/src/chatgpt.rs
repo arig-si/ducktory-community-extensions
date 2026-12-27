@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use ducktory_extension_sdk::{Failure, HttpResult};
+use ducktory_extension_sdk::{Failure, HttpResult, WebSearchResults};
 use openidconnect::{
     AdditionalProviderMetadata, AuthenticationFlow, AuthorizationCode, ClientId, CsrfToken,
     EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse,
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::{
-    search::{self, Found},
+    search,
     session::{Account, Session},
 };
 
@@ -160,8 +160,12 @@ impl ChatGpt {
             .map_err(|_| upstream())
     }
 
-    /// Searches the web with OpenAI's hosted tool. `model` writes the answer.
-    pub async fn search(&self, session: &Session, model: &str, query: &str) -> HttpResult<Found> {
+    pub async fn search(
+        &self,
+        session: &Session,
+        model: &str,
+        query: &str,
+    ) -> HttpResult<WebSearchResults> {
         let answer = self
             .streaming
             .post(format!("{}/responses", self.api))
@@ -343,7 +347,6 @@ fn reason<E: std::error::Error>(
     }
 }
 
-/// OpenAI's own words for why it refused a request.
 async fn refusal(session: &Session, answer: reqwest::Response) -> Failure {
     let body = answer.text().await.unwrap_or_default();
     let message = serde_json::from_str::<serde_json::Value>(&body)

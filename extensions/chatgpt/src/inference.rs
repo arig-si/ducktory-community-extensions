@@ -152,7 +152,7 @@ fn for_the_plan(mut request: Value) -> Value {
     request
 }
 
-fn signed_out() -> Failure {
+pub(crate) fn signed_out() -> Failure {
     unauthorized("Nobody is signed in to ChatGPT. An Owner signs in on the Settings page.")
 }
 

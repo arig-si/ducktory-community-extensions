@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use ducktory_extension_sdk::{Extension as _, HttpResult};
+use ducktory_extension_sdk::{Extension as _, RpcError, WebSearch};
 use futures_util::{SinkExt, StreamExt};
 use openidconnect::{
     Audience, EmptyAdditionalClaims, EndUserEmail, IssuerUrl, JsonWebKeyId, Nonce,
@@ -30,11 +30,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-use crate::{
-    Service, State,
-    chatgpt::ChatGpt,
-    search::{Found, Source},
-};
+use crate::{Service, State, chatgpt::ChatGpt};
 
 const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 const RETURN: &str = "http://127.0.0.1:4100/ext/chatgpt/return";
@@ -617,12 +613,20 @@ fn events(events: &[Value]) -> String {
 }
 
 impl Extension {
-    async fn search(&self, query: &str) -> HttpResult<Found> {
-        let session = serde_json::from_value(self.stored("session").unwrap()["value"].clone());
-        self.state
-            .chatgpt
-            .search(&session.unwrap(), "gpt-6.2-sol", query)
-            .await
+    async fn search(&self, limit: u32) -> Result<Value, RpcError> {
+        let matara = self.state.matara().unwrap();
+        let search = WebSearch {
+            query: "cats".into(),
+            limit,
+            provider: "chatgpt".into(),
+        };
+        let found = self.state.clone().search_web(matara, search).await?;
+        Ok(json!(found))
+    }
+
+    async fn providers(&self) -> Value {
+        let matara = self.state.matara().unwrap();
+        json!(self.state.clone().list_web_providers(matara).await.unwrap())
     }
 
     fn openai_answers(&self, status: StatusCode, answer: String) {
@@ -660,19 +664,22 @@ async fn a_search_gives_the_written_text_and_its_sources() {
         ]),
     );
 
-    let found = extension.search("cats").await.unwrap();
-    assert_eq!(found.answer, "Cats purr.");
-    let source = |title: &str, url: &str| Source {
-        title: title.into(),
-        url: url.into(),
-    };
+    let result = |title: &str, url: &str| json!({"title": title, "url": url, "snippet": ""});
     assert_eq!(
-        found.sources,
-        [
-            source("One", "https://one.example"),
-            source("Two", "https://two.example"),
-            source("", "https://three.example"),
-        ]
+        extension.search(5).await.unwrap(),
+        json!({
+            "answer": "Cats purr.",
+            "results": [
+                result("One", "https://one.example"),
+                result("Two", "https://two.example"),
+                result("", "https://three.example"),
+            ],
+        })
+    );
+    let limited = extension.search(1).await.unwrap();
+    assert_eq!(
+        limited["results"],
+        json!([result("One", "https://one.example")])
     );
 
     let (bearer, sent) = extension.openai.model_calls.lock().unwrap()[0].clone();
@@ -697,7 +704,7 @@ async fn a_refused_search_says_what_openai_said() {
     extension.sign_in().await;
     let refused = async |status, answer: String| {
         extension.openai_answers(status, answer);
-        extension.search("cats").await.err().unwrap().1
+        extension.search(5).await.unwrap_err().message
     };
     let body = json!({"error": {"message": "No web search on this plan."}});
     assert_eq!(
@@ -722,4 +729,22 @@ async fn a_refused_search_says_what_openai_said() {
         refused(StatusCode::OK, String::new()).await,
         "OpenAI ended the answer before it was complete."
     );
+}
+
+#[tokio::test]
+async fn web_search_is_offered_only_while_the_owner_is_signed_in() {
+    let extension = Extension::connected_to_matara().await;
+    assert_eq!(extension.state.initialize()["webProviders"], true);
+    assert_eq!(extension.providers().await, json!([]));
+    let refused = extension.search(5).await.unwrap_err();
+    assert!(refused.message.contains("signed in"));
+    assert!(extension.openai.model_calls.lock().unwrap().is_empty());
+
+    extension.sign_in().await;
+    assert_eq!(
+        extension.providers().await,
+        json!([{"name": "chatgpt", "search": true, "fetch": false}])
+    );
+    extension.sign_out().await;
+    assert_eq!(extension.providers().await, json!([]));
 }
