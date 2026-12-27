@@ -4,6 +4,7 @@ mod media;
 mod models;
 mod session;
 mod settings;
+mod web;
 
 use std::{env, sync::Arc};
 
@@ -11,7 +12,8 @@ use anyhow::Result;
 use axum::Router;
 use ducktory_extension_sdk::{
     Connection, Extension, Failure, GeneratedMedia, HttpResult, Matara, MediaKind, MediaModel,
-    MediaModelDetails, MediaRequest, Reply, RpcError, router,
+    MediaModelDetails, MediaRequest, Reply, RpcError, WebProvider, WebSearch, WebSearchResults,
+    router,
 };
 use openidconnect::CsrfToken;
 use serde_json::{Value, json};
@@ -58,6 +60,7 @@ impl Extension for Service {
         json!({
             "hooks": [],
             "mediaModels": true,
+            "webProviders": true,
             "title": "Grok",
             "ui": {"settings": "/settings"},
             "routes": [{"path": "/v1/responses", "public": true}],
@@ -90,6 +93,21 @@ impl Extension for Service {
         request: MediaRequest,
     ) -> Result<GeneratedMedia, RpcError> {
         media::generate(&self, &matara, request).await
+    }
+
+    async fn list_web_providers(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+    ) -> Result<Vec<WebProvider>, RpcError> {
+        web::providers(&self, &matara).await
+    }
+
+    async fn search_web(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        search: WebSearch,
+    ) -> Result<WebSearchResults, RpcError> {
+        web::search(&self, &matara, search).await
     }
 
     async fn timer_fired(self: Arc<Self>, matara: Arc<Matara>, _params: Value) -> Reply {

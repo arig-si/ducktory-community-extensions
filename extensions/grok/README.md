@@ -1,6 +1,6 @@
 # Grok Extension
 
-The Grok Extension signs a Matara installation in with one Grok subscription and lets agents use its models, for their own thinking and to make images and videos.
+The Grok Extension signs a Matara installation in with one Grok subscription and lets agents use its models, for their own thinking, to search the web and to make images and videos.
 
 It is a Matara Extension that speaks Extension protocol version 1. It asks for no Extension Hooks. Matara stores its state.
 
@@ -28,6 +28,10 @@ The inputs leave out `response_format`, `output` and `deferred`, which change ho
 An input image or video is a public address, a data URL or a file in xAI's file storage. The answer to the agent has the address of each result at xAI, so the agent can edit an image or animate it in a next step.
 
 xAI puts a result at an address that works for a short time. The Workbench's provider fetches it from there into the Workbench. The Extension waits up to 8 minutes for a video.
+
+## Web search
+
+While an account is signed in, it offers the web provider `grok`, which searches and does not fetch pages. xAI searches the web with its newest model on the subscription and writes an answer. The agent gets that text and the pages it came from, the cited ones first. xAI gives no page titles or snippets, so a result's title is mostly its address.
 
 ## Sign in and out
 
