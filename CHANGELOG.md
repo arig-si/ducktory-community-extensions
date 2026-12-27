@@ -17,6 +17,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Added
 
+- Let agents ask Jev with the TypeSafe AI Extension (#25)
 - Let Extensions offer decision models to agents (#28)
 - Let agents read web pages with the Moli Extension (#24)
 - Agents can search the web with OpenAI: the OpenAI Extension offers the web search provider `openai` once an Owner adds its API key. (#22)
