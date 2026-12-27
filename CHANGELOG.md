@@ -17,6 +17,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Added
 
+- Let agents search X with the `x_search` tool of the Grok Extension (#23)
 - Let an Extension bring its own tools to agents (#27)
 - Let agents ask Jev with the TypeSafe AI Extension (#25)
 - Let Extensions offer decision models to agents (#28)

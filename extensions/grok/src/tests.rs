@@ -164,7 +164,8 @@ impl XAi {
                 post(
                     move |headers: HeaderMap, Json(body): Json<Value>| async move {
                         assert_eq!(headers["authorization"], "Bearer access-1");
-                        let searches = body["tools"][0]["type"] == "web_search";
+                        let tool = body["tools"][0]["type"].as_str().unwrap_or_default();
+                        let searches = ["web_search", "x_search"].contains(&tool);
                         chat.model_calls.lock().unwrap().push(body);
                         if searches {
                             let (status, answer) = chat.search.lock().unwrap().clone();
@@ -283,6 +284,27 @@ fn searched() -> Value {
             }]},
         ],
         "citations": ["https://ducks.test/fly", "https://ducks.test/eat", "https://ducks.test/nest"],
+    })
+}
+
+fn searched_on_x() -> Value {
+    json!({
+        "output": [
+            {"type": "custom_tool_call", "name": "x_keyword_search", "status": "completed"},
+            {"type": "message", "content": [{
+                "type": "output_text",
+                "text": "Ducks swim.[[1]](https://x.com/i/status/1)",
+                "annotations": [{
+                    "type": "url_citation", "url": "https://x.com/i/status/1", "title": "1",
+                    "start_index": 11, "end_index": 42,
+                }],
+            }]},
+        ],
+        "citations": [
+            "https://x.com/i/user/7",
+            "https://x.com/i/status/1",
+            "https://x.com/ducks/status/2",
+        ],
     })
 }
 
@@ -419,6 +441,21 @@ impl Extension {
         .unwrap();
         let found = self.state.clone().search_web(matara, search).await?;
         Ok(json!(found))
+    }
+
+    async fn list_tools(&self) -> Vec<String> {
+        let matara = self.state.matara().unwrap();
+        let tools = self.state.clone().list_tools(matara).await.unwrap();
+        tools.into_iter().map(|tool| tool.name).collect()
+    }
+
+    async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, RpcError> {
+        let matara = self.state.matara().unwrap();
+        let call = serde_json::from_value(json!({
+            "workbenchId": "wb_1", "name": name, "arguments": arguments,
+        }))
+        .unwrap();
+        self.state.clone().call_tool(matara, call).await
     }
 
     async fn get_inference(&self, params: Value) -> ducktory_extension_sdk::Reply {
@@ -967,4 +1004,104 @@ async fn the_web_provider_is_offered_while_signed_in() {
     );
     extension.sign_out().await;
     assert_eq!(listed().await, json!([]));
+}
+
+#[tokio::test]
+async fn the_x_search_tool_is_listed_while_signed_in() {
+    let extension = Extension::connected_to_matara().await;
+    assert_eq!(extension.state.initialize()["tools"], true);
+    assert!(extension.list_tools().await.is_empty());
+    extension.sign_in().await;
+    assert_eq!(extension.list_tools().await, ["x_search"]);
+    extension.sign_out().await;
+    assert!(extension.list_tools().await.is_empty());
+}
+
+#[tokio::test]
+async fn x_search_gives_xais_answer_and_the_posts() {
+    let extension = Extension::connected_to_matara().await;
+    extension.sign_in().await;
+    *extension.xai.search.lock().unwrap() = (StatusCode::OK, searched_on_x());
+    let arguments = json!({
+        "query": "Do ducks swim?",
+        "allowed_x_handles": ["ducks"],
+        "from_date": "2026-09-01",
+        "to_date": "2026-10-01",
+    });
+    let found = extension.call_tool("x_search", arguments).await.unwrap();
+    assert_eq!(
+        found,
+        json!({
+            "answer": "Ducks swim.[[1]](https://x.com/i/status/1)",
+            "citations": ["https://x.com/i/status/1", "https://x.com/ducks/status/2"],
+        })
+    );
+    let excluding = json!({"query": "ducks", "excluded_x_handles": ["geese"]});
+    extension.call_tool("x_search", excluding).await.unwrap();
+    let asked = |query: &str, tool: Value| {
+        json!({
+            "model": "grok-4.7",
+            "input": [{"role": "user", "content": query}],
+            "tools": [tool],
+            "store": false,
+        })
+    };
+    assert_eq!(
+        *extension.xai.model_calls.lock().unwrap(),
+        [
+            asked(
+                "Do ducks swim?",
+                json!({
+                    "type": "x_search",
+                    "allowed_x_handles": ["ducks"],
+                    "from_date": "2026-09-01",
+                    "to_date": "2026-10-01",
+                })
+            ),
+            asked(
+                "ducks",
+                json!({"type": "x_search", "excluded_x_handles": ["geese"]})
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_agent_reads_why_x_search_fails() {
+    let extension = Extension::connected_to_matara().await;
+    let query = json!({"query": "ducks"});
+    let unsigned = extension.call_tool("x_search", query.clone()).await;
+    assert!(
+        unsigned
+            .unwrap_err()
+            .message
+            .starts_with("Not signed in to Grok.")
+    );
+
+    extension.sign_in().await;
+    for (name, arguments, message) in [
+        ("x_post", query.clone(), "Grok has no tool x_post."),
+        (
+            "x_search",
+            json!({"query": "ducks", "from_date": "last week"}),
+            "last week is not a date written as YYYY-MM-DD.",
+        ),
+    ] {
+        let refused = extension.call_tool(name, arguments).await.unwrap_err();
+        assert_eq!(refused.message, message);
+    }
+    let unknown = extension
+        .call_tool("x_search", json!({"words": "ducks"}))
+        .await;
+    assert!(
+        unknown
+            .unwrap_err()
+            .message
+            .starts_with("Unreadable arguments")
+    );
+    assert!(extension.xai.model_calls.lock().unwrap().is_empty());
+
+    *extension.xai.search.lock().unwrap() = (StatusCode::OK, json!({"output": []}));
+    let empty = extension.call_tool("x_search", query).await.unwrap_err();
+    assert_eq!(empty.message, "xAI answered without a text or a source.");
 }

@@ -5,6 +5,7 @@ mod models;
 mod session;
 mod settings;
 mod web;
+mod x_search;
 
 use std::{env, sync::Arc};
 
@@ -12,8 +13,8 @@ use anyhow::Result;
 use axum::Router;
 use ducktory_extension_sdk::{
     Connection, Extension, Failure, GeneratedMedia, HttpResult, Matara, MediaKind, MediaModel,
-    MediaModelDetails, MediaRequest, Reply, RpcError, WebProvider, WebSearch, WebSearchResults,
-    router,
+    MediaModelDetails, MediaRequest, Reply, RpcError, Tool, ToolCall, WebProvider, WebSearch,
+    WebSearchResults, router,
 };
 use openidconnect::CsrfToken;
 use serde_json::{Value, json};
@@ -61,6 +62,7 @@ impl Extension for Service {
             "hooks": [],
             "mediaModels": true,
             "webProviders": true,
+            "tools": true,
             "title": "Grok",
             "ui": {"settings": "/settings"},
             "routes": [{"path": "/v1/responses", "public": true}],
@@ -108,6 +110,18 @@ impl Extension for Service {
         search: WebSearch,
     ) -> Result<WebSearchResults, RpcError> {
         web::search(&self, &matara, search).await
+    }
+
+    async fn list_tools(self: Arc<Self>, matara: Arc<Matara>) -> Result<Vec<Tool>, RpcError> {
+        x_search::tools(&self, &matara).await
+    }
+
+    async fn call_tool(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        call: ToolCall,
+    ) -> Result<Value, RpcError> {
+        x_search::call(&self, &matara, call).await
     }
 
     async fn timer_fired(self: Arc<Self>, matara: Arc<Matara>, _params: Value) -> Reply {

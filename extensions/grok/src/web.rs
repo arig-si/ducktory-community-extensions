@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use ducktory_extension_sdk::{
     Matara, RpcError, WebProvider, WebSearch, WebSearchResult, WebSearchResults,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{Service, session};
 
@@ -37,17 +37,8 @@ pub(crate) async fn search(
             search.provider
         )));
     }
-    let session = session::current(service, matara).await?.ok_or_else(|| {
-        RpcError::internal("Not signed in to Grok. An Owner signs in on Matara's Settings page.")
-    })?;
-    let models = service.grok.chat_models(&session).await?;
-    let model = models.first().ok_or_else(|| {
-        RpcError::internal("The Grok subscription offers no model to search with.")
-    })?;
-    let answer = service
-        .grok
-        .web_search(&session, &model.id, &search.query)
-        .await?;
+    let tool = json!({"type": "web_search"});
+    let answer = ask(service, matara, tool, &search.query).await?;
     let text = text(&answer);
     let results = sources(&answer, search.limit as usize);
     if text.is_empty() && results.is_empty() {
@@ -61,6 +52,23 @@ pub(crate) async fn search(
     })
 }
 
+/// What xAI answers when its newest model searches `query` with `tool`.
+pub(crate) async fn ask(
+    service: &Service,
+    matara: &Matara,
+    tool: Value,
+    query: &str,
+) -> Result<Value, RpcError> {
+    let session = session::current(service, matara).await?.ok_or_else(|| {
+        RpcError::internal("Not signed in to Grok. An Owner signs in on Matara's Settings page.")
+    })?;
+    let models = service.grok.chat_models(&session).await?;
+    let model = models.first().ok_or_else(|| {
+        RpcError::internal("The Grok subscription offers no model to search with.")
+    })?;
+    service.grok.search(&session, &model.id, tool, query).await
+}
+
 fn contents(answer: &Value) -> impl Iterator<Item = &Value> {
     answer["output"]
         .as_array()
@@ -71,14 +79,14 @@ fn contents(answer: &Value) -> impl Iterator<Item = &Value> {
         .filter(|content| content["type"] == "output_text")
 }
 
-fn text(answer: &Value) -> String {
+pub(crate) fn text(answer: &Value) -> String {
     contents(answer)
         .filter_map(|content| content["text"].as_str())
         .collect()
 }
 
 /// The pages the text cites, then the others xAI says it read.
-fn sources(answer: &Value, limit: usize) -> Vec<WebSearchResult> {
+pub(crate) fn sources(answer: &Value, limit: usize) -> Vec<WebSearchResult> {
     let cited = contents(answer)
         .flat_map(|content| content["annotations"].as_array().into_iter().flatten())
         .filter(|annotation| annotation["type"] == "url_citation")
