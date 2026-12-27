@@ -13,6 +13,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Added
 
+- Add the TypeSafe AI Extension (#25)
 - Let agents read web pages with the Moli Extension (#24)
 - Agents can search the web with OpenAI: the OpenAI Extension offers the web search provider `openai` once an Owner adds its API key. (#22)
 - Let agents search the web with the ChatGPT plan (#21)

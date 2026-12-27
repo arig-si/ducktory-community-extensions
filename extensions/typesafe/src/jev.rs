@@ -94,7 +94,9 @@ pub(crate) struct Answers {
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum Answer {
-    Noul { noul: f64 },
+    Noul {
+        noul: f64,
+    },
     Choice {
         choice: String,
         confidence: f64,
