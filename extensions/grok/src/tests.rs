@@ -411,9 +411,14 @@ impl Extension {
         self.state.clone().generate_media(matara, request).await
     }
 
-    async fn search(&self, query: &str, limit: usize) -> Result<Value, RpcError> {
+    async fn search(&self, query: &str, limit: u32) -> Result<Value, RpcError> {
         let matara = self.state.matara().unwrap();
-        crate::web::search(&self.state, &matara, query, limit).await
+        let search = serde_json::from_value(json!({
+            "query": query, "limit": limit, "provider": "grok",
+        }))
+        .unwrap();
+        let found = self.state.clone().search_web(matara, search).await?;
+        Ok(json!(found))
     }
 
     async fn get_inference(&self, params: Value) -> ducktory_extension_sdk::Reply {
@@ -943,4 +948,23 @@ async fn an_agent_reads_why_there_is_no_search() {
         let refused = extension.search("ducks", 5).await.unwrap_err();
         assert_eq!(refused.message, message);
     }
+}
+
+#[tokio::test]
+async fn the_web_provider_is_offered_while_signed_in() {
+    let extension = Extension::connected_to_matara().await;
+    assert_eq!(extension.state.initialize()["webProviders"], true);
+    let listed = async || {
+        let matara = extension.state.matara().unwrap();
+        let providers = extension.state.clone().list_web_providers(matara);
+        json!(providers.await.unwrap())
+    };
+    assert_eq!(listed().await, json!([]));
+    extension.sign_in().await;
+    assert_eq!(
+        listed().await,
+        json!([{"name": "grok", "search": true, "fetch": false}])
+    );
+    extension.sign_out().await;
+    assert_eq!(listed().await, json!([]));
 }
