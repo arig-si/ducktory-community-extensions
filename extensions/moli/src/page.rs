@@ -1,6 +1,5 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use dom_smoothie::{Config, Readability, TextMode, dom_query::Document};
 use ducktory_extension_sdk::{Matara, RpcError, WebPage, WebPageContent};
 use url::Url;
@@ -28,7 +27,7 @@ pub(crate) async fn answer(
     } else {
         let path = path(&rendered.url);
         matara
-            .write_data(workbench_id, &path, &STANDARD.encode(text))
+            .write_data(workbench_id, &path, text.into_bytes())
             .await?;
         WebPageContent::Path(path)
     };

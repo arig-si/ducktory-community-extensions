@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use ducktory_extension_sdk::StandInFiles;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -32,7 +33,7 @@ struct Matara {
     socket: Socket,
     jev: StandIn,
     storage: BTreeMap<String, Value>,
-    files: BTreeMap<String, Vec<u8>>,
+    files: StandInFiles,
     reads: Vec<String>,
 }
 
@@ -40,14 +41,14 @@ impl Matara {
     async fn start(status: StatusCode, answers: Value) -> Self {
         let (jev, client) = StandIn::start(status, answers).await;
         let (socket, _) = connect(client).await;
+        let files = StandInFiles::start().await;
+        files.put("inputs/reference.jpg", &jpeg());
+        files.put("candidates/a.png", &png(512, 512));
         Self {
             socket,
             jev,
             storage: BTreeMap::from([("api_key".into(), json!({"value": KEY, "secret": true}))]),
-            files: BTreeMap::from([
-                ("inputs/reference.jpg".into(), jpeg()),
-                ("candidates/a.png".into(), png(512, 512)),
-            ]),
+            files,
             reads: Vec::new(),
         }
     }
@@ -64,33 +65,22 @@ impl Matara {
             if message["method"].is_null() {
                 return message;
             }
-            let result = match message["method"].as_str().unwrap() {
-                "workbench/exec" => self.exec(&message["params"]["command"]),
-                _ => answer(&mut self.storage, &message),
+            let reply = match self.files.reply(&message) {
+                Some(reply) => {
+                    self.reads
+                        .push(message["params"]["path"].as_str().unwrap().into());
+                    reply
+                }
+                None => {
+                    let result = answer(&mut self.storage, &message);
+                    json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+                }
             };
-            let reply = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
             self.socket
                 .send(Message::text(reply.to_string()))
                 .await
                 .unwrap();
         }
-    }
-
-    fn exec(&mut self, command: &Value) -> Value {
-        let path = command[4].as_str().unwrap();
-        let file = &self.files[path];
-        let stdout = match command[5].as_str() {
-            None => {
-                self.reads.push(path.into());
-                file.len().to_string()
-            }
-            Some(start) => {
-                let start = start.parse::<usize>().unwrap() - 1;
-                let length: usize = command[6].as_str().unwrap().parse().unwrap();
-                STANDARD.encode(&file[start..file.len().min(start + length)])
-            }
-        };
-        json!({"exitCode": 0, "stdout": stdout, "stderr": "", "truncated": false})
     }
 
     async fn decide(&mut self, files: Value, questions: Value) -> Value {
@@ -238,15 +228,13 @@ async fn a_file_jev_does_not_take_is_refused_by_name() {
             "is 100 by 512 pixels, and Jev takes 280 to 1568 a side.",
         ),
     ] {
-        matara.files.insert("in/file".into(), data);
+        matara.files.put("in/file", &data);
         let answer = matara
             .decide(json!([]), yes_or_no(json!(["in/file"])))
             .await;
         assert_eq!(answer["error"]["message"], format!("in/file {problem}"));
     }
-    matara
-        .files
-        .insert("in/file".into(), vec![0; 16 * 1024 * 1024 + 1]);
+    matara.files.put("in/file", &vec![0; 16 * 1024 * 1024 + 1]);
     let answer = matara
         .decide(json!(["in/file"]), yes_or_no(json!([])))
         .await;

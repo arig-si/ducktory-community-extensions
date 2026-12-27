@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use ducktory_extension_sdk::{
     GeneratedMedia, Matara, MediaFile, MediaKind, MediaModel, MediaModelDetails, MediaRequest,
     RpcError,
@@ -77,6 +78,7 @@ pub(crate) async fn generate(
     let mut files = Vec::new();
     for image in images.unwrap_or_default() {
         let data = image["b64_json"].as_str().ok_or_else(no_image)?;
+        let data = STANDARD.decode(data).map_err(|_| no_image())?;
         // The agent may name the same folder again.
         let id = Uuid::new_v4().simple().to_string();
         let path = format!("{}/image-{}.{format}", request.folder, &id[..8]);

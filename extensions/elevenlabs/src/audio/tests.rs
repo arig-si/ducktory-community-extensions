@@ -1,10 +1,7 @@
-use std::{path::Path, process::Stdio};
-
 use axum::http::{Method, StatusCode};
+use ducktory_extension_sdk::StandInFiles;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use tempfile::TempDir;
-use tokio::{io::AsyncWriteExt, process::Command};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
@@ -13,14 +10,14 @@ use crate::tests::{KEY, StandIn, connect, may_not};
 /// Not text, as audio is not.
 const AUDIO: &[u8] = b"ID3\x04\0\xff\xfb";
 
-/// Sends one request as Matara does. Answers `storage/get` with `key` and runs `workbench/exec` in
-/// a folder, until the request is answered. Gives the answer and the longest message on the way.
+/// Sends one request as Matara does. Answers `storage/get` with `key` and the file
+/// requests for a Workbench, until the request is answered. Gives the answer and the longest message on the way.
 async fn ask(
     elevenlabs: ElevenLabs,
     key: Option<&str>,
     method: &str,
     params: Value,
-    workbench: &Path,
+    workbench: &StandInFiles,
 ) -> (Value, usize) {
     let (mut socket, _) = connect(elevenlabs).await;
     let request = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
@@ -37,14 +34,11 @@ async fn ask(
         if message["id"] == 2 && message.get("method").is_none() {
             return (message, longest);
         }
-        let result = if message["method"] == "storage/get" {
-            json!(key.map(|key| json!({"value": key, "secret": true})))
-        } else {
-            assert_eq!(message["method"], "workbench/exec");
-            assert_eq!(message["params"]["workbenchId"], "wb_1");
-            run(&message["params"], workbench).await
-        };
-        let reply = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
+        let reply = workbench.reply(&message).unwrap_or_else(|| {
+            assert_eq!(message["method"], "storage/get");
+            let result = json!(key.map(|key| json!({"value": key, "secret": true})));
+            json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+        });
         socket.send(Message::text(reply.to_string())).await.unwrap();
     }
 }
@@ -53,7 +47,7 @@ async fn generate(
     elevenlabs: ElevenLabs,
     model: &str,
     input: Value,
-    workbench: &Path,
+    workbench: &StandInFiles,
 ) -> (Value, usize) {
     let params = json!({
         "workbenchId": "wb_1", "model": model, "input": input, "folder": "media/a b",
@@ -61,38 +55,16 @@ async fn generate(
     ask(elevenlabs, Some(KEY), "media/generate", params, workbench).await
 }
 
-async fn run(params: &Value, folder: &Path) -> Value {
-    let command: Vec<String> = serde_json::from_value(params["command"].clone()).unwrap();
-    let mut child = Command::new(&command[0])
-        .args(&command[1..])
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let input = params["stdin"].as_str().unwrap().to_owned();
-    let _ = stdin.write_all(input.as_bytes()).await;
-    drop(stdin);
-    let output = child.wait_with_output().await.unwrap();
-    json!({
-        "exitCode": output.status.code(),
-        "stdout": "",
-        "stderr": String::from_utf8_lossy(&output.stderr),
-        "truncated": false,
-    })
-}
-
 async fn look_up(elevenlabs: ElevenLabs, method: &str, params: Value) -> Value {
-    ask(elevenlabs, Some(KEY), method, params, Path::new("."))
+    let workbench = StandInFiles::start().await;
+    ask(elevenlabs, Some(KEY), method, params, &workbench)
         .await
         .0
 }
 
 #[tokio::test]
 async fn speech_lands_in_the_workbench() {
-    let workbench = TempDir::new().unwrap();
+    let workbench = StandInFiles::start().await;
     let (stand_in, elevenlabs) = StandIn::start().await;
     stand_in.answer_audio(
         "/v1/text-to-speech/voice%2F1",
@@ -103,7 +75,7 @@ async fn speech_lands_in_the_workbench() {
         "voice_id": "voice/1", "text": "Quack.", "voice_settings": {"speed": 1.1},
         "output_format": "opus_48000_32", "enable_logging": false,
     });
-    let (reply, _) = generate(elevenlabs, "eleven_v4", input, workbench.path()).await;
+    let (reply, _) = generate(elevenlabs, "eleven_v4", input, &workbench).await;
 
     let sent = stand_in.requests.lock().unwrap().last().unwrap().clone();
     assert_eq!(sent.method, Method::POST);
@@ -127,12 +99,12 @@ async fn speech_lands_in_the_workbench() {
     assert_eq!(file["mediaType"], "audio/ogg");
     let path = file["path"].as_str().unwrap();
     assert!(path.starts_with("media/a b/speech-") && path.ends_with(".opus"));
-    assert_eq!(std::fs::read(workbench.path().join(path)).unwrap(), AUDIO);
+    assert_eq!(workbench.file(path).unwrap(), AUDIO);
 }
 
 #[tokio::test]
 async fn each_kind_of_audio_has_its_endpoint() {
-    let workbench = TempDir::new().unwrap();
+    let workbench = StandInFiles::start().await;
     let line = json!({"voice_id": "v1", "text": "Quack."});
     let chunk = json!({"text": "[Intro]", "duration_ms": 3000, "positive_styles": ["duck pop"]});
     let plan = json!({"composition_plan": {"chunks": [chunk]}});
@@ -155,7 +127,7 @@ async fn each_kind_of_audio_has_its_endpoint() {
     ] {
         let (stand_in, elevenlabs) = StandIn::start().await;
         stand_in.answer_audio(endpoint, &[("song-id", "song_1")], AUDIO);
-        let (reply, _) = generate(elevenlabs, model, input.clone(), workbench.path()).await;
+        let (reply, _) = generate(elevenlabs, model, input.clone(), &workbench).await;
         let sent = stand_in.requests.lock().unwrap().last().unwrap().clone();
         assert_eq!(sent.uri, endpoint);
         let mut body = input;
@@ -172,20 +144,20 @@ async fn each_kind_of_audio_has_its_endpoint() {
 
 #[tokio::test]
 async fn audio_larger_than_a_message_arrives_whole() {
-    let workbench = TempDir::new().unwrap();
+    let workbench = StandInFiles::start().await;
     let (stand_in, elevenlabs) = StandIn::start().await;
     let audio: Vec<u8> = (0..7_500_001_u32).map(|n| (n % 251) as u8).collect();
     stand_in.answer_audio("/v1/music", &[], &audio);
     let input = json!({"prompt": "A duck song"});
-    let (reply, longest) = generate(elevenlabs, "music_v2", input, workbench.path()).await;
+    let (reply, longest) = generate(elevenlabs, "music_v2", input, &workbench).await;
     assert!(longest < 8_000_000);
     let path = reply["result"]["files"][0]["path"].as_str().unwrap();
-    assert!(std::fs::read(workbench.path().join(path)).unwrap() == audio);
+    assert!(workbench.file(path).unwrap() == audio);
 }
 
 #[tokio::test]
 async fn the_agent_reads_why_there_is_no_audio() {
-    let workbench = TempDir::new().unwrap();
+    let workbench = StandInFiles::start().await;
     let sound = "/v1/sound-generation";
     let refusal = json!({"detail": {
         "type": "payment_required", "code": "quota_exceeded",
@@ -215,7 +187,7 @@ async fn the_agent_reads_why_there_is_no_audio() {
         stand_in.answer(sound, status, answer);
         let input = json!({"text": "A splash"});
         let model = "eleven_text_to_sound_v3";
-        let (reply, _) = generate(elevenlabs, model, input, workbench.path()).await;
+        let (reply, _) = generate(elevenlabs, model, input, &workbench).await;
         assert_eq!(reply["error"]["message"], message);
         assert_eq!(stand_in.requests.lock().unwrap().len(), 1);
     }
@@ -224,7 +196,7 @@ async fn the_agent_reads_why_there_is_no_audio() {
     stand_in.answer_audio(sound, &[], &[]);
     let input = json!({"text": "A splash"});
     let model = "eleven_text_to_sound_v3";
-    let (reply, _) = generate(elevenlabs, model, input, workbench.path()).await;
+    let (reply, _) = generate(elevenlabs, model, input, &workbench).await;
     let reason = &reply["error"]["message"];
     assert_eq!(*reason, "ElevenLabs answered without audio.");
 }
@@ -306,7 +278,7 @@ async fn an_agent_reads_the_voices_and_effects_of_the_account() {
 
 #[tokio::test]
 async fn a_key_that_may_not_list_voices_still_makes_speech() {
-    let workbench = TempDir::new().unwrap();
+    let workbench = StandInFiles::start().await;
     let (stand_in, elevenlabs) = StandIn::start().await;
     let refusal = may_not("voices_read");
     stand_in.answer("/v2/voices", StatusCode::UNAUTHORIZED, refusal);
@@ -321,7 +293,7 @@ async fn a_key_that_may_not_list_voices_still_makes_speech() {
     let (stand_in, elevenlabs) = StandIn::start().await;
     stand_in.answer_audio("/v1/text-to-speech/v1", &[], AUDIO);
     let input = json!({"voice_id": "v1", "text": "Quack."});
-    let (reply, _) = generate(elevenlabs, "eleven_v3", input, workbench.path()).await;
+    let (reply, _) = generate(elevenlabs, "eleven_v3", input, &workbench).await;
     assert_eq!(reply["result"]["files"].as_array().unwrap().len(), 1);
 }
 
@@ -336,7 +308,14 @@ async fn an_agent_reads_that_elevenlabs_is_not_connected() {
         ("media/generate", request),
     ] {
         let (_, elevenlabs) = StandIn::start().await;
-        let (reply, _) = ask(elevenlabs, None, method, params, Path::new(".")).await;
+        let (reply, _) = ask(
+            elevenlabs,
+            None,
+            method,
+            params,
+            &StandInFiles::start().await,
+        )
+        .await;
         assert_eq!(
             reply["error"]["message"],
             "ElevenLabs is not connected. An Owner adds an API key on the Settings page."
