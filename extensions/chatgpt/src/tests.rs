@@ -672,7 +672,7 @@ async fn a_search_gives_the_written_text_and_its_sources() {
             "results": [
                 result("One", "https://one.example"),
                 result("Two", "https://two.example"),
-                result("", "https://three.example"),
+                result("https://three.example", "https://three.example"),
             ],
         })
     );

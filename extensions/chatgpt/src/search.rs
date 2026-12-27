@@ -107,9 +107,10 @@ fn each(value: &Value) -> impl Iterator<Item = &Value> {
 }
 
 fn result_of(value: &Value) -> Option<WebSearchResult> {
+    let url = value["url"].as_str()?;
     Some(WebSearchResult {
-        title: value["title"].as_str().unwrap_or_default().into(),
-        url: value["url"].as_str()?.into(),
+        title: value["title"].as_str().unwrap_or(url).into(),
+        url: url.into(),
         snippet: String::new(),
     })
 }
