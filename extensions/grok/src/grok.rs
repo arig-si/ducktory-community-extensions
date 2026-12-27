@@ -15,7 +15,7 @@ use openidconnect::{
 };
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::session::{Account, Session};
@@ -34,6 +34,7 @@ const SCOPES: [&str; 5] = [
 const USER_AGENT: &str = concat!("ducktory-grok/", env!("CARGO_PKG_VERSION"));
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 pub(crate) const POLL_EVERY: Duration = Duration::from_secs(5);
 /// Leaves time to put the video in the Workbench before Matara stops waiting, at 10 minutes.
@@ -252,6 +253,23 @@ impl Grok {
             .send()
             .await
             .map_err(|_| upstream())
+    }
+
+    /// xAI's answer to `query`, written after it has searched the web itself.
+    pub async fn web_search(
+        &self,
+        session: &Session,
+        model: &str,
+        query: &str,
+    ) -> Result<Value, RpcError> {
+        let request = self.http.post(format!("{}/responses", self.api));
+        let body = json!({
+            "model": model,
+            "input": [{"role": "user", "content": query}],
+            "tools": [{"type": "web_search"}],
+            "store": false,
+        });
+        answer(request.timeout(SEARCH_TIMEOUT).json(&body), session).await
     }
 
     pub async fn images(

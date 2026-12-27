@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use ducktory_extension_sdk::{Failure, HttpResult};
+use axum::http::StatusCode;
+use ducktory_extension_sdk::{Failure, HttpResult, WebSearchResults};
 use openidconnect::{
     AdditionalProviderMetadata, AuthenticationFlow, AuthorizationCode, ClientId, CsrfToken,
     EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse,
@@ -17,7 +18,10 @@ use openidconnect::{
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use crate::session::{Account, Session};
+use crate::{
+    search,
+    session::{Account, Session},
+};
 
 pub(crate) const ISSUER: &str = "https://auth.openai.com";
 const REGISTRATION: &str = "dynamic_agent_client";
@@ -32,6 +36,7 @@ const SCOPES: [&str; 5] = [
     "resource.invoke",
     PLAN_USE,
 ];
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// The codes OpenAI documents for a refresh token that no longer works.
 const SESSION_ENDED: [&str; 6] = [
     "invalid_grant",
@@ -123,17 +128,17 @@ impl ChatGpt {
 
     /// The models the plan offers, in OpenAI's order.
     pub async fn models(&self, session: &Session) -> HttpResult<Vec<Model>> {
-        let catalog: Catalog = self
+        let answer = self
             .http
             .get(format!("{}/models", self.api))
             .bearer_auth(&session.access_token)
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| upstream())?
-            .json()
-            .await
             .map_err(|_| upstream())?;
+        if !answer.status().is_success() {
+            return Err(refusal(session, answer).await);
+        }
+        let catalog: Catalog = answer.json().await.map_err(|_| upstream())?;
         Ok(catalog
             .models
             .into_iter()
@@ -153,6 +158,28 @@ impl ChatGpt {
             .send()
             .await
             .map_err(|_| upstream())
+    }
+
+    pub async fn search(
+        &self,
+        session: &Session,
+        model: &str,
+        query: &str,
+    ) -> HttpResult<WebSearchResults> {
+        let answer = self
+            .streaming
+            .post(format!("{}/responses", self.api))
+            .timeout(SEARCH_TIMEOUT)
+            .bearer_auth(&session.access_token)
+            .json(&search::request(model, query))
+            .send()
+            .await
+            .map_err(|_| upstream())?;
+        if !answer.status().is_success() {
+            return Err(refusal(session, answer).await);
+        }
+        let events = answer.text().await.map_err(|_| upstream())?;
+        search::found(&events).map_err(|message| said(session, &message))
     }
 
     pub async fn begin(
@@ -318,6 +345,24 @@ fn reason<E: std::error::Error>(
         RequestTokenError::Request(_) => "no answer".into(),
         RequestTokenError::Parse(..) | RequestTokenError::Other(_) => "unreadable answer".into(),
     }
+}
+
+async fn refusal(session: &Session, answer: reqwest::Response) -> Failure {
+    let body = answer.text().await.unwrap_or_default();
+    let message = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|body| body["error"]["message"].as_str().map(String::from));
+    match message.unwrap_or(body) {
+        message if message.is_empty() => upstream(),
+        message => said(session, &message),
+    }
+}
+
+fn said(session: &Session, message: &str) -> Failure {
+    Failure(
+        StatusCode::BAD_GATEWAY,
+        message.replace(&session.access_token, "[token]"),
+    )
 }
 
 fn upstream() -> Failure {

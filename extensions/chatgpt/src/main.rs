@@ -1,5 +1,6 @@
 mod chatgpt;
 mod inference;
+mod search;
 mod session;
 mod settings;
 
@@ -7,7 +8,10 @@ use std::{env, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::Router;
-use ducktory_extension_sdk::{Connection, Extension, Failure, HttpResult, Matara, Reply, router};
+use ducktory_extension_sdk::{
+    Connection, Extension, Failure, HttpResult, Matara, Reply, RpcError, WebProvider, WebSearch,
+    WebSearchResults, router,
+};
 use openidconnect::CsrfToken;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::Mutex};
@@ -54,6 +58,7 @@ impl Extension for Service {
         json!({
             "hooks": [],
             "title": "ChatGPT",
+            "webProviders": true,
             "ui": {"settings": "/settings"},
             "routes": [
                 {"path": "/return", "public": true},
@@ -64,6 +69,21 @@ impl Extension for Service {
 
     async fn get_inference(self: Arc<Self>, matara: Arc<Matara>, params: Value) -> Reply {
         inference::get(&self, &matara, params).await
+    }
+
+    async fn list_web_providers(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+    ) -> Result<Vec<WebProvider>, RpcError> {
+        search::providers(&self, &matara).await
+    }
+
+    async fn search_web(
+        self: Arc<Self>,
+        matara: Arc<Matara>,
+        search: WebSearch,
+    ) -> Result<WebSearchResults, RpcError> {
+        search::search(&self, &matara, search).await
     }
 
     async fn timer_fired(self: Arc<Self>, matara: Arc<Matara>, _params: Value) -> Reply {
