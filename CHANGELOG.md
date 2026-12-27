@@ -13,6 +13,7 @@ All notable changes to ducktory-community-extensions are listed here. The format
 
 ### Added
 
+- An Extension built on the SDK can offer agents web search and page reading with `list_web_providers`, `search_web` and `fetch_web_page`. (#19)
 - The Scenario Extension, `ai.ducktory.scenario`: agents generate with Scenario's models, and with the models and workflows of the account whose API key an Owner adds on the Settings page. The image runs it with the command `ducktory-scenario`. (#14)
 - The ElevenLabs Extension, `ai.ducktory.elevenlabs`: agents make speech, dialogue, sound effects and music with ElevenLabs's models and the account's own voices, on the API key an Owner adds on the Settings page. The image runs it with the command `ducktory-elevenlabs`. (#13)
 - An Extension built on the SDK can put a file it holds into a Workbench with `write_data`. (#13)
