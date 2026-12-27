@@ -16,7 +16,7 @@ Set `MATARA_EXTENSION_KEY` to the registration response's `data.key`.
 
 Agents find the web provider `moli`, which reads single pages and does not search. For each page the Extension runs the browser once: it loads the page, runs its scripts and waits until the network is quiet. The agent gets the page's title and its main content as markdown, without menus and footers. A page too small to have a main part is given whole.
 
-A text of up to 30,000 bytes is the answer itself. A longer one goes into a file in the Workbench, `web/<host>-<number>.md`, through a command there, which needs `sh` and `base64`; the agent gets its path. Reading the same address again replaces the file.
+A text of up to 4,000 bytes is the answer itself, short enough for an agent's harness to show it whole. A longer one goes into a file in the Workbench, `web/<host>-<number>.md`, through a command there, which needs `sh` and `base64`; the agent gets its path. Reading the same address again replaces the file.
 
 A page that cannot be read gives the agent the browser's reason, such as its HTTP status.
 
