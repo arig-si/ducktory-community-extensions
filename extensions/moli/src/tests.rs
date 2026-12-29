@@ -1,7 +1,7 @@
 use std::{fs, os::unix::fs::symlink, path::PathBuf, sync::Arc};
 
 use axum::Router;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use ducktory_extension_sdk::StandInFiles;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -73,22 +73,19 @@ impl StandIn {
         (socket, answer["result"].clone())
     }
 
-    /// Asks for a page as Matara does. Answers `workbench/exec` as a Workbench would, and gives
-    /// back the answer with what the commands were given on standard input.
-    async fn fetch(&self, url: &str) -> (Value, String) {
+    /// Asks for a page as Matara does. Answers the file requests for a Workbench, and gives back
+    /// the answer with that Workbench.
+    async fn fetch(&self, url: &str) -> (Value, StandInFiles) {
         let (mut socket, _) = self.connect().await;
         let params = json!({"workbenchId": "wb_1", "url": url, "provider": "moli"});
         let request = json!({"jsonrpc": "2.0", "id": 2, "method": "web/fetch", "params": params});
         let mut message = exchange(&mut socket, request).await;
-        let mut written = String::new();
-        while message["method"] == "workbench/exec" {
+        let workbench = StandInFiles::start().await;
+        while let Some(reply) = workbench.reply(&message) {
             assert_eq!(message["params"]["workbenchId"], "wb_1");
-            written.push_str(message["params"]["stdin"].as_str().unwrap());
-            let result = json!({"exitCode": 0, "stdout": "", "stderr": "", "truncated": false});
-            let reply = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
             message = exchange(&mut socket, reply).await;
         }
-        (message, written)
+        (message, workbench)
     }
 }
 
@@ -163,11 +160,11 @@ async fn a_long_page_goes_into_a_file_in_the_workbench() {
         "<html><body><article>{}</article></body></html>",
         paragraph.repeat(LONGEST_ANSWERED / 60)
     );
-    let (answer, written) = StandIn::rendering("Molting", &html).fetch(URL).await;
+    let (answer, workbench) = StandIn::rendering("Molting", &html).fetch(URL).await;
     let path = answer["result"]["path"].as_str().unwrap();
     assert!(path.starts_with("web/ducks.example-") && path.ends_with(".md"));
     assert_eq!(answer["result"]["text"], Value::Null);
-    let text = String::from_utf8(STANDARD.decode(written).unwrap()).unwrap();
+    let text = String::from_utf8(workbench.file(path).unwrap()).unwrap();
     assert!(text.len() > LONGEST_ANSWERED);
     assert!(text.starts_with("Ducks replace their feathers"));
 }

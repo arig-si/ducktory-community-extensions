@@ -22,4 +22,4 @@ As an Owner, open **Settings** in Matara and choose **Add API key** on the TypeS
 
 While TypeSafe accepts the key, agents find the decision provider `jev`. It answers yes or no questions, choices of up to 255 options and scores of up to 10 levels. A score is the level nearest to Jev's weighted mean.
 
-Questions may be about pictures in the Workbench: PNG or JPEG, 280 to 1568 pixels a side, at most 16 MiB each and about 24 MiB together. Jev takes no video. Reading the pictures needs `sh` and `base64` in the Workbench. TypeSafe says its [image support](https://docs.typesafe.ai/images.md) is not yet ready for production.
+Questions may be about pictures in the Workbench: PNG or JPEG, 280 to 1568 pixels a side, at most 16 MiB each and about 24 MiB together. Jev takes no video. The pictures are read through Matara's object storage. TypeSafe says its [image support](https://docs.typesafe.ai/images.md) is not yet ready for production.

@@ -1,4 +1,3 @@
-use base64::{Engine, prelude::BASE64_STANDARD};
 use ducktory_extension_sdk::{
     GeneratedMedia, HttpResult, Matara, MediaFile, MediaKind, MediaModel, MediaModelDetails,
     MediaRequest, RpcError,
@@ -260,11 +259,7 @@ pub(crate) async fn generate(
     let name = model.makes.file_name();
     let path = format!("{}/{name}-{}.{extension}", request.folder, &id[..8]);
     matara
-        .write_data(
-            &request.workbench_id,
-            &path,
-            &BASE64_STANDARD.encode(audio.bytes),
-        )
+        .write_data(&request.workbench_id, &path, audio.bytes)
         .await?;
     Ok(GeneratedMedia {
         files: vec![MediaFile {

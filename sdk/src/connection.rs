@@ -47,14 +47,7 @@ const WORK_ITEM_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer than Matara waits for the Workbench's provider.
 const FILE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
-/// Base64 characters in one message to Matara, which takes 8 MB. A multiple of 4, so each part
-/// decodes on its own.
-const DATA_PART: usize = 6_000_000;
-/// Bytes of a file in one answer from a Workbench, whose output keeps its last 1,000,000 bytes.
-/// A multiple of 3, so the base64 of the parts joins into the base64 of the file.
-const READ_PART: u64 = 720_000;
-const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
-const ANSWER_MARGIN: Duration = Duration::from_secs(10);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -287,7 +280,22 @@ struct Stored<T> {
     value: T,
 }
 
+/// A file of a Workbench in Matara's object storage. `url` is a secret.
+#[derive(Deserialize)]
+pub struct FileRead {
+    pub url: String,
+    pub bytes: u64,
+}
+
+/// A place in Matara's object storage. `to` and `from` are secrets.
+#[derive(Deserialize)]
+pub struct FileUpload {
+    pub to: String,
+    pub from: String,
+}
+
 pub struct Matara {
+    http: reqwest::Client,
     outgoing: mpsc::UnboundedSender<Message>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
     next_id: AtomicU64,
@@ -378,103 +386,89 @@ impl Matara {
         Ok(())
     }
 
-    /// Writes `data`, a file in base64, into `path` through commands in the Workbench, which need
-    /// `sh` and `base64` there. For a file that has no URL for [`Matara::write_file`].
+    /// Has the Workbench's provider send the file at `path` to Matara's object storage, and gives
+    /// where to fetch it from and its size.
+    pub async fn read_file(&self, workbench_id: &str, path: &str) -> Result<FileRead, RpcError> {
+        let params = json!({"workbenchId": workbench_id, "path": path});
+        let reply = self.request("file/read", params, FILE_TIMEOUT).await?;
+        serde_json::from_value(reply)
+            .map_err(|_| RpcError::internal("Matara sent an unreadable file/read result."))
+    }
+
+    /// A place in Matara's object storage for a file that has no URL: send the file in a `PUT`
+    /// request to `to`, then give `from` to [`Matara::write_file`].
+    pub async fn upload(&self, workbench_id: &str) -> Result<FileUpload, RpcError> {
+        let params = json!({"workbenchId": workbench_id});
+        let reply = self.request("file/upload", params, FILE_TIMEOUT).await?;
+        serde_json::from_value(reply)
+            .map_err(|_| RpcError::internal("Matara sent an unreadable file/upload result."))
+    }
+
+    /// Writes `data` into `path`, through Matara's object storage. For a file that has no URL
+    /// for [`Matara::write_file`].
     pub async fn write_data(
         &self,
         workbench_id: &str,
         path: &str,
-        data: &str,
+        data: Vec<u8>,
     ) -> Result<(), RpcError> {
-        let failed = "Could not write the file into the Workbench";
-        let mut script = r#"mkdir -p -- "$(dirname -- "$1")" && base64 -d > "$1.part""#;
-        let mut rest = data;
-        while !rest.is_empty() {
-            let (part, after) = rest
-                .split_at_checked(DATA_PART.min(rest.len()))
-                .ok_or_else(|| RpcError::internal("The file's data is not base64."))?;
-            self.run(workbench_id, script, &[path], part, failed)
-                .await?;
-            script = r#"base64 -d >> "$1.part""#;
-            rest = after;
-        }
-        self.run(
-            workbench_id,
-            r#"mv -f -- "$1.part" "$1""#,
-            &[path],
-            "",
-            failed,
-        )
-        .await?;
-        Ok(())
+        let failed = |error: RpcError| RpcError {
+            code: error.code,
+            message: format!(
+                "Could not write the file into the Workbench: {}",
+                error.message
+            ),
+        };
+        let upload = self.upload(workbench_id).await.map_err(failed)?;
+        self.http
+            .put(&upload.to)
+            .body(data)
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| failed(RpcError::internal(error.without_url().to_string())))?;
+        self.write_file(workbench_id, path, &upload.from)
+            .await
+            .map_err(failed)
     }
 
-    /// Reads the file at `path` through commands in the Workbench, which need `sh` and `base64`
-    /// there, and gives it in base64. A file of more than `limit` bytes is refused unread.
+    /// Reads the file at `path`, through Matara's object storage. A file of more than `limit`
+    /// bytes is refused.
     pub async fn read_data(
         &self,
         workbench_id: &str,
         path: &str,
         limit: u64,
-    ) -> Result<String, RpcError> {
-        let failed = "Could not read the file in the Workbench";
-        let size = self
-            .run(workbench_id, r#"wc -c < "$1""#, &[path], "", failed)
-            .await?;
-        let size: u64 = size
-            .trim()
-            .parse()
-            .map_err(|_| RpcError::internal(format!("{failed}: its size is unreadable")))?;
-        if size > limit {
+    ) -> Result<Vec<u8>, RpcError> {
+        let failed = |error: RpcError| RpcError {
+            code: error.code,
+            message: format!(
+                "Could not read the file in the Workbench: {}",
+                error.message
+            ),
+        };
+        let file = self.read_file(workbench_id, path).await.map_err(failed)?;
+        if file.bytes > limit {
             return Err(RpcError::invalid_params(format!(
-                "{path} is {size} bytes, and at most {limit} can be read."
+                "{path} is {} bytes, and at most {limit} can be read.",
+                file.bytes
             )));
         }
-        let script = r#"tail -c "+$2" -- "$1" | head -c "$3" | base64 | tr -d '\n'"#;
-        let mut data = String::new();
-        for start in (1..=size).step_by(READ_PART as usize) {
-            let arguments = [path, &start.to_string(), &READ_PART.to_string()];
-            data += &self
-                .run(workbench_id, script, &arguments, "", failed)
-                .await?;
-        }
-        Ok(data)
-    }
-
-    /// Runs `script` with `sh` in the Workbench and gives what it wrote to its output.
-    async fn run(
-        &self,
-        workbench_id: &str,
-        script: &str,
-        arguments: &[&str],
-        stdin: &str,
-        failed: &str,
-    ) -> Result<String, RpcError> {
-        let mut command = vec!["sh", "-c", script, "sh"];
-        command.extend(arguments);
-        let params = json!({
-            "workbenchId": workbench_id,
-            "command": command,
-            "stdin": stdin,
-            "timeoutMs": EXEC_TIMEOUT.as_millis() as u64,
-        });
-        let answer = self
-            .request("workbench/exec", params, EXEC_TIMEOUT + ANSWER_MARGIN)
+        let fetched = async {
+            let response = self
+                .http
+                .get(&file.url)
+                .timeout(TRANSFER_TIMEOUT)
+                .send()
+                .await?
+                .error_for_status()?;
+            response.bytes().await
+        };
+        let data = fetched
             .await
-            .map_err(|error| RpcError {
-                code: error.code,
-                message: format!("{failed}: {}", error.message),
-            })?;
-        if answer["exitCode"] != 0 {
-            let stderr = answer["stderr"].as_str().unwrap_or_default().trim();
-            return Err(RpcError::internal(format!("{failed}: {stderr}")));
-        }
-        if answer["truncated"] == true {
-            return Err(RpcError::internal(format!(
-                "{failed}: the Workbench cut the command's output"
-            )));
-        }
-        Ok(answer["stdout"].as_str().unwrap_or_default().to_owned())
+            .map_err(|error| failed(RpcError::internal(error.without_url().to_string())))?;
+        Ok(data.into())
     }
 
     fn send(&self, message: Value) {
@@ -600,6 +594,7 @@ async fn serve<E: Extension>(extension: Arc<E>, socket: WebSocket) {
         }
     });
     let matara = Arc::new(Matara {
+        http: reqwest::Client::new(),
         outgoing,
         pending: Mutex::default(),
         next_id: AtomicU64::new(1),
@@ -824,6 +819,7 @@ mod tests {
     use serde_json::Map;
 
     use super::*;
+    use crate::StandInFiles;
     use crate::decision::{Answer, QuestionKind};
     use crate::media::MediaFile;
     use crate::web::{WebPageContent, WebSearchResult};
@@ -935,7 +931,7 @@ mod tests {
             let content = if fetch.url.ends_with("/long") {
                 let path = "pages/long.md";
                 matara
-                    .write_data(&fetch.workbench_id, path, "TG9uZy4=")
+                    .write_data(&fetch.workbench_id, path, b"Long.".to_vec())
                     .await?;
                 WebPageContent::Path(path.into())
             } else {
@@ -965,11 +961,13 @@ mod tests {
         ) -> Result<Decisions, RpcError> {
             let mut answers = BTreeMap::new();
             for (id, question) in decide.questions {
-                let mut seen = String::new();
+                let mut seen = Vec::new();
                 for path in decide.files.iter().chain(&question.files) {
-                    seen += &matara
-                        .read_data(&decide.workbench_id, path, 2_000_000)
-                        .await?;
+                    seen.extend(
+                        matara
+                            .read_data(&decide.workbench_id, path, 2_000_000)
+                            .await?,
+                    );
                 }
                 let answer = match question.kind {
                     QuestionKind::Noul if seen.is_empty() => Answer::Refused {
@@ -1197,16 +1195,14 @@ mod tests {
         let (_socket, answer) = fetch("https://gallery.example/short").await;
         assert_eq!(answer["result"], json!({"title": "Cats", "text": "Short."}));
 
+        let files = StandInFiles::start().await;
         let (mut socket, mut message) = fetch("https://gallery.example/long").await;
-        while message["method"] == "workbench/exec" {
+        while let Some(reply) = files.reply(&message) {
             assert_eq!(message["params"]["workbenchId"], "wb_1");
-            socket
-                .send(json!({"jsonrpc": "2.0", "id": message["id"], "result": {
-                    "exitCode": 0, "stdout": "", "stderr": "", "truncated": false,
-                }}))
-                .await;
+            socket.send(reply).await;
             message = socket.receive().await;
         }
+        assert_eq!(files.file("pages/long.md").unwrap(), b"Long.");
         assert_eq!(
             message["result"],
             json!({"title": "Cats", "path": "pages/long.md"})
@@ -1262,9 +1258,13 @@ mod tests {
         );
     }
 
-    /// Asks one yes or no question about `files` and answers `workbench/exec` as a Workbench
-    /// holding `file` would, until the Extension answers. Gives the answer and the commands run.
+    /// Asks one yes or no question about `files` and answers as Matara would for a Workbench
+    /// holding `file` at each path, until the Extension answers. Gives the answer and the paths
+    /// read.
     async fn decided_about(files: Value, file: &[u8]) -> (Value, Vec<Value>) {
+        let workbench = StandInFiles::start().await;
+        workbench.put("inputs/reference.jpg", file);
+        workbench.put("candidates/a.jpg", file);
         let params = json!({
             "workbenchId": "wb_1", "state": "Reference product photo.", "files": files,
             "questions": {"a_matches": {"type": "noul", "instructions": "The same product?",
@@ -1272,65 +1272,55 @@ mod tests {
             "provider": "critic",
         });
         let (mut socket, mut message) = asked("decision/decide", params).await;
-        let mut commands = vec![];
-        while message["method"] == "workbench/exec" {
-            let command = message["params"]["command"].clone();
-            let stdout = match command[5].as_str() {
-                None => format!(" {}\n", file.len()),
-                Some(start) => {
-                    let start = start.parse::<usize>().unwrap() - 1;
-                    let end = file.len().min(start + READ_PART as usize);
-                    String::from_utf8(file[start..end].to_vec()).unwrap()
-                }
-            };
-            commands.push(command);
-            socket
-                .send(json!({"jsonrpc": "2.0", "id": message["id"], "result": {
-                    "exitCode": 0, "stdout": stdout, "stderr": "", "truncated": false,
-                }}))
-                .await;
+        let mut read = vec![];
+        while let Some(reply) = workbench.reply(&message) {
+            assert_eq!(message["method"], "file/read");
+            read.push(message["params"].clone());
+            socket.send(reply).await;
             message = socket.receive().await;
         }
-        (message, commands)
+        (message, read)
     }
 
     #[tokio::test]
-    async fn a_file_is_read_from_the_workbench_in_parts() {
-        let file = vec![b'A'; READ_PART as usize + 4];
-        let (answer, commands) = decided_about(json!(["inputs/reference.jpg"]), &file).await;
+    async fn files_are_read_from_the_workbench() {
+        let (answer, read) = decided_about(json!(["inputs/reference.jpg"]), b"a picture").await;
         assert_eq!(
             answer["result"],
             json!({"answers": {"a_matches": {"noul": 0.93}}})
         );
-        let read: Vec<_> = commands
-            .iter()
-            .map(|command| {
-                let arguments = command.as_array().unwrap()[4..].to_vec();
-                Value::Array(arguments)
-            })
-            .collect();
         assert_eq!(
             read,
             [
-                json!(["inputs/reference.jpg"]),
-                json!(["inputs/reference.jpg", "1", "720000"]),
-                json!(["inputs/reference.jpg", "720001", "720000"]),
-                json!(["candidates/a.jpg"]),
-                json!(["candidates/a.jpg", "1", "720000"]),
-                json!(["candidates/a.jpg", "720001", "720000"]),
+                json!({"workbenchId": "wb_1", "path": "inputs/reference.jpg"}),
+                json!({"workbenchId": "wb_1", "path": "candidates/a.jpg"}),
             ]
         );
     }
 
     #[tokio::test]
-    async fn a_file_over_the_limit_is_refused_unread() {
-        let (answer, commands) = decided_about(json!([]), &vec![b'A'; 2_000_001]).await;
+    async fn a_file_over_the_limit_is_refused() {
+        let (answer, _) = decided_about(json!([]), &vec![b'A'; 2_000_001]).await;
         assert_eq!(
             answer["error"],
             json!({"code": INVALID_PARAMS,
                 "message": "candidates/a.jpg is 2000001 bytes, and at most 2000000 can be read."})
         );
-        assert_eq!(commands.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_says_why() {
+        let params = json!({
+            "workbenchId": "wb_1", "state": "", "files": ["missing.jpg"], "provider": "critic",
+            "questions": {"a": {"type": "noul", "instructions": "The same product?"}},
+        });
+        let (mut socket, message) = asked("decision/decide", params).await;
+        let workbench = StandInFiles::start().await;
+        socket.send(workbench.reply(&message).unwrap()).await;
+        assert_eq!(
+            socket.receive().await["error"]["message"],
+            "Could not read the file in the Workbench: Transfer failed: missing.jpg is not a file"
+        );
     }
 
     #[tokio::test]
@@ -1370,6 +1360,7 @@ mod tests {
     async fn an_unanswered_request_fails_and_is_forgotten() {
         let (outgoing, _queued) = mpsc::unbounded_channel();
         let matara = Matara {
+            http: reqwest::Client::new(),
             outgoing,
             pending: Mutex::default(),
             next_id: AtomicU64::new(1),

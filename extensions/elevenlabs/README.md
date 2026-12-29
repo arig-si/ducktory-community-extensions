@@ -31,4 +31,4 @@ A key can be restricted at ElevenLabs. It needs access to what your agents make,
 
 Agents write the input of ElevenLabs's own API themselves. When they ask for the input of a model that speaks, it names the voices the account has at that moment, its own cloned ones first, and the sound filters, rooms and background noises that ElevenLabs offers. When ElevenLabs refuses, the agent reads its reason.
 
-The audio goes into the Workbench through a command there, which needs `sh` and `base64`.
+The audio goes into the Workbench through Matara's object storage.

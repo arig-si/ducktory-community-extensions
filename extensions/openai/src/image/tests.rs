@@ -1,10 +1,7 @@
-use std::{path::Path, process::Stdio};
-
 use axum::http::StatusCode;
+use ducktory_extension_sdk::StandInFiles;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use tempfile::TempDir;
-use tokio::{io::AsyncWriteExt, process::Command};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
@@ -13,14 +10,14 @@ use crate::tests::{KEY, StandIn, connect};
 /// The first bytes of a PNG, in base64.
 const PNG: &str = "iVBORw0KGgoAAAAN";
 
-/// Sends one request as Matara does. Answers `storage/get` with `key` and runs `workbench/exec` in
-/// a folder, until the request is answered. Gives the answer and the longest message on the way.
+/// Sends one request as Matara does. Answers `storage/get` with `key` and the file
+/// requests for a Workbench, until the request is answered. Gives the answer and the longest message on the way.
 async fn ask(
     openai: OpenAi,
     key: Option<&str>,
     method: &str,
     params: Value,
-    workbench: &Path,
+    workbench: &StandInFiles,
 ) -> (Value, usize) {
     let (mut socket, _) = connect(openai).await;
     let request = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
@@ -37,51 +34,25 @@ async fn ask(
         if message["id"] == 2 && message.get("method").is_none() {
             return (message, longest);
         }
-        let result = if message["method"] == "storage/get" {
-            json!(key.map(|key| json!({"value": key, "secret": true})))
-        } else {
-            assert_eq!(message["method"], "workbench/exec");
-            assert_eq!(message["params"]["workbenchId"], "wb_1");
-            run(&message["params"], workbench).await
-        };
-        let reply = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
+        let reply = workbench.reply(&message).unwrap_or_else(|| {
+            assert_eq!(message["method"], "storage/get");
+            let result = json!(key.map(|key| json!({"value": key, "secret": true})));
+            json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+        });
         socket.send(Message::text(reply.to_string())).await.unwrap();
     }
 }
 
-async fn generate(openai: OpenAi, input: Value, workbench: &Path) -> (Value, usize) {
+async fn generate(openai: OpenAi, input: Value, workbench: &StandInFiles) -> (Value, usize) {
     let params = json!({
         "workbenchId": "wb_1", "model": "gpt-image-2.6-flare", "input": input, "folder": "media/a b",
     });
     ask(openai, Some(KEY), "media/generate", params, workbench).await
 }
 
-async fn run(params: &Value, folder: &Path) -> Value {
-    let command: Vec<String> = serde_json::from_value(params["command"].clone()).unwrap();
-    let mut child = Command::new(&command[0])
-        .args(&command[1..])
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let input = params["stdin"].as_str().unwrap().to_owned();
-    let _ = stdin.write_all(input.as_bytes()).await;
-    drop(stdin);
-    let output = child.wait_with_output().await.unwrap();
-    json!({
-        "exitCode": output.status.code(),
-        "stdout": "",
-        "stderr": String::from_utf8_lossy(&output.stderr),
-        "truncated": false,
-    })
-}
-
 #[tokio::test]
 async fn images_land_in_the_workbench() {
-    let workbench = TempDir::new().unwrap();
+    let workbench = StandInFiles::start().await;
     let answer = json!({
         "created": 1,
         "data": [{"b64_json": PNG}, {"b64_json": PNG}],
@@ -92,7 +63,7 @@ async fn images_land_in_the_workbench() {
     });
     let (stand_in, openai) = StandIn::start(StatusCode::OK, answer).await;
     let input = json!({"prompt": "A duck", "size": "1536x864", "output_format": "webp", "n": 2});
-    let (reply, _) = generate(openai, input, workbench.path()).await;
+    let (reply, _) = generate(openai, input, &workbench).await;
 
     let mut body = stand_in.requests.lock().unwrap()[0].1.clone();
     assert_eq!(
@@ -115,33 +86,30 @@ async fn images_land_in_the_workbench() {
         assert_eq!(file["mediaType"], "image/webp");
         let path = file["path"].as_str().unwrap();
         assert!(path.starts_with("media/a b/image-") && path.ends_with(".webp"));
-        let written = std::fs::read(workbench.path().join(path)).unwrap();
+        let written = workbench.file(path).unwrap();
         assert_eq!(written, b"\x89PNG\r\n\x1a\n\0\0\0\r");
     }
-    let folder = std::fs::read_dir(workbench.path().join("media/a b")).unwrap();
-    assert_eq!(folder.count(), 2);
+    assert_ne!(files[0]["path"], files[1]["path"]);
 }
 
 #[tokio::test]
 async fn an_image_larger_than_a_message_arrives_whole() {
-    let workbench = TempDir::new().unwrap();
+    let workbench = StandInFiles::start().await;
     let data = format!("{PNG}{}", "AAAA".repeat(2_500_000));
     let answer = json!({"data": [{"b64_json": data}]});
     let (_, openai) = StandIn::start(StatusCode::OK, answer).await;
-    let (reply, longest) = generate(openai, json!({"prompt": "A duck"}), workbench.path()).await;
+    let (reply, longest) = generate(openai, json!({"prompt": "A duck"}), &workbench).await;
     let file = &reply["result"]["files"][0];
     assert_eq!(file["mediaType"], "image/png");
     assert!(longest < 8_000_000);
-    let written = workbench.path().join(file["path"].as_str().unwrap());
-    assert_eq!(std::fs::metadata(written).unwrap().len(), 7_500_012);
+    let written = workbench.file(file["path"].as_str().unwrap()).unwrap();
+    assert_eq!(written.len(), 7_500_012);
 }
 
 #[tokio::test]
 async fn the_agent_reads_why_there_is_no_image() {
-    let workbench = TempDir::new().unwrap();
+    let workbench = StandInFiles::start().await;
     let refusal = json!({"error": {"code": "moderation_blocked", "message": "Your request was rejected by the safety system."}});
-    let not_written = "Could not write the file into the Workbench: mkdir";
-    std::fs::write(workbench.path().join("media"), "a file").unwrap();
     for (status, answer, message) in [
         (
             StatusCode::BAD_REQUEST,
@@ -155,12 +123,12 @@ async fn the_agent_reads_why_there_is_no_image() {
         ),
         (
             StatusCode::OK,
-            json!({"data": [{"b64_json": PNG}]}),
-            not_written,
+            json!({"data": [{"b64_json": "not base64"}]}),
+            "OpenAI answered without image data.",
         ),
     ] {
         let (_, openai) = StandIn::start(status, answer).await;
-        let (reply, _) = generate(openai, json!({"prompt": "A duck"}), workbench.path()).await;
+        let (reply, _) = generate(openai, json!({"prompt": "A duck"}), &workbench).await;
         let reason = reply["error"]["message"].as_str().unwrap();
         assert!(reason.starts_with(message), "{reason}");
     }
@@ -168,7 +136,9 @@ async fn the_agent_reads_why_there_is_no_image() {
 
 async fn look_up(key: Option<&str>, method: &str, params: Value) -> Value {
     let (_, openai) = StandIn::start(StatusCode::OK, json!({})).await;
-    ask(openai, key, method, params, Path::new(".")).await.0
+    ask(openai, key, method, params, &StandInFiles::start().await)
+        .await
+        .0
 }
 
 #[tokio::test]

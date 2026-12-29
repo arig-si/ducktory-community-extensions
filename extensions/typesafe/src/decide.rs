@@ -190,11 +190,12 @@ impl<'a> Pictures<'a> {
     }
 
     async fn read(&mut self, path: &str) -> Result<String, RpcError> {
-        let data_base64 = self
+        let data = self
             .matara
             .read_data(self.workbench_id, path, MAX_FILE_BYTES)
             .await?;
-        let format = format(path, &data_base64)?;
+        let format = format(path, &data)?;
+        let data_base64 = STANDARD.encode(data);
         self.bytes += data_base64.len();
         if self.bytes > MAX_REQUEST_BYTES {
             return Err(RpcError::invalid_params(format!(
@@ -221,19 +222,18 @@ impl<'a> Pictures<'a> {
     }
 }
 
-fn format(path: &str, data_base64: &str) -> Result<ImageFormat, RpcError> {
+fn format(path: &str, data: &[u8]) -> Result<ImageFormat, RpcError> {
     let refused = |reason: &str| RpcError::invalid_params(format!("{path} {reason}"));
     let unfit = || refused("is not a PNG or JPEG picture, which is all Jev takes.");
-    let data = STANDARD.decode(data_base64).map_err(|_| unfit())?;
-    let format = match imagesize::image_type(&data) {
-        Ok(ImageType::Png) if animated(&data) => {
+    let format = match imagesize::image_type(data) {
+        Ok(ImageType::Png) if animated(data) => {
             return Err(refused("is an animated PNG, which Jev does not take."));
         }
         Ok(ImageType::Png) => ImageFormat::Png,
         Ok(ImageType::Jpeg) => ImageFormat::Jpg,
         _ => return Err(unfit()),
     };
-    let size = imagesize::blob_size(&data).map_err(|_| unfit())?;
+    let size = imagesize::blob_size(data).map_err(|_| unfit())?;
     if !SIDES.contains(&size.width) || !SIDES.contains(&size.height) {
         return Err(refused(&format!(
             "is {} by {} pixels, and Jev takes {} to {} a side.",
